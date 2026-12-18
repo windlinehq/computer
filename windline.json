@@ -1,0 +1,79 @@
+{
+  "name": "windline-computer",
+  "shortname": "computer",
+  "entry": "src/index.ts",
+  "provides": ["tools@1", "settings@1"],
+  "want": ["secret@1"],
+  "permissions": [
+    "settings.providers.windline-computer.read",
+    "settings.providers.windline-computer.write"
+  ],
+  "config": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "$defs": {
+      "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
+      "host": { "type": "string", "maxLength": 253, "pattern": "^[A-Za-z0-9:][A-Za-z0-9.:-]*$" },
+      "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+      "account": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f]+$" },
+      "env": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+      "secret": { "type": "string", "pattern": "^(?:[^:\\s]+|secret:[^:\\s]+(?::[^:\\s]+)?)$" },
+      "local": {
+        "type": "object",
+        "properties": {
+          "type": { "const": "local" },
+          "display": { "type": "string", "pattern": "^:[0-9]+(?:\\.[0-9]+)?$" }
+        },
+        "required": ["type"],
+        "additionalProperties": false
+      },
+      "vnc": {
+        "type": "object",
+        "properties": {
+          "type": { "const": "vnc" },
+          "host": { "$ref": "#/$defs/host" },
+          "port": { "$ref": "#/$defs/port" },
+          "username": { "$ref": "#/$defs/account" },
+          "passwordEnv": { "$ref": "#/$defs/env" },
+          "passwordSecret": { "$ref": "#/$defs/secret" }
+        },
+        "required": ["type", "host"],
+        "not": { "required": ["passwordEnv", "passwordSecret"] },
+        "dependentSchemas": { "username": { "anyOf": [{ "required": ["passwordEnv"] }, { "required": ["passwordSecret"] }] } },
+        "additionalProperties": false
+      },
+      "rdp": {
+        "type": "object",
+        "properties": {
+          "type": { "const": "rdp" },
+          "host": { "$ref": "#/$defs/host" },
+          "port": { "$ref": "#/$defs/port" },
+          "username": { "$ref": "#/$defs/account" },
+          "domain": { "$ref": "#/$defs/account" },
+          "passwordEnv": { "$ref": "#/$defs/env" },
+          "passwordSecret": { "$ref": "#/$defs/secret" },
+          "width": { "type": "integer", "minimum": 640, "maximum": 4096 },
+          "height": { "type": "integer", "minimum": 480, "maximum": 2160 }
+        },
+        "required": ["type", "host", "username"],
+        "oneOf": [{ "required": ["passwordEnv"] }, { "required": ["passwordSecret"] }],
+        "additionalProperties": false
+      }
+    },
+    "properties": {
+      "sources": {
+        "type": "object",
+        "minProperties": 1,
+        "maxProperties": 32,
+        "propertyNames": { "$ref": "#/$defs/name" },
+        "additionalProperties": {
+          "oneOf": [{ "$ref": "#/$defs/local" }, { "$ref": "#/$defs/vnc" }, { "$ref": "#/$defs/rdp" }]
+        }
+      },
+      "defaultSource": { "$ref": "#/$defs/name" },
+      "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 300000 },
+      "idleTimeoutMs": { "type": "integer", "minimum": 1000, "maximum": 86400000 }
+    },
+    "additionalProperties": false
+  }
+}
