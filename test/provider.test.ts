@@ -121,3 +121,17 @@ test("idle sessions release their source", async () => {
   expect(f.log).toEqual(["local", "closed"]);
   expect((await f.invoke("look")).isError).toBe(true);
 });
+
+test("a caller can interrupt a running batch without sending subsequent input", async () => {
+  await using f = fixture();
+  const controller = new AbortController();
+  await f.invoke("start");
+  const pending = f.invoke("interact", {
+    events: [{ type: "wait", ms: 30000 }, { type: "click" }],
+  }, { signal: controller.signal });
+  controller.abort();
+  expect(await pending).toMatchObject({ errorCode: "TOOL_ABORTED", cancelled: true });
+  expect(f.log).toEqual(["local", "closed"]);
+  expect((await f.invoke("start", {}, { signal: controller.signal })).errorCode).toBe("TOOL_ABORTED");
+  expect(f.log).toEqual(["local", "closed"]);
+});

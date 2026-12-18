@@ -45,7 +45,7 @@ export function tools(context: PluginContext, current: () => Config, connect: Co
     let input: unknown;
     try { input = structuredClone(request.input); }
     catch { return invalid("Expected JSON input."); }
-    if (!entry.validate(input) ||
+    if (!entry.validate(input) || (request.signal !== undefined && !(request.signal instanceof AbortSignal)) ||
         [ownerUserId, sessionId, projectId, workspaceDir, runId].some(v => v !== undefined && typeof v !== "string") ||
         (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647)))
       return invalid(`Invalid input for ${name}. Check its schema.`);

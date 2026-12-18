@@ -9,6 +9,7 @@ type Session = {
   desktop?: Desktop;
   busy: boolean;
   timer?: ReturnType<typeof setTimeout>;
+  closing?: Promise<void>;
 };
 
 function message(text: string): ToolResult {
@@ -21,25 +22,19 @@ export function failure(errorCode: NonNullable<ToolResult["errorCode"]>, text: s
 
 export class Desktops {
   private readonly sessions = new Map<string, Session>();
-  private readonly closing = new Set<Promise<void>>();
 
   constructor(private readonly connect: Connect) {}
 
-  private async disconnect(owner: string, session: Session) {
+  private disconnect(owner: string, session: Session) {
     clearTimeout(session.timer);
     session.busy = true;
-    try {
-      await session.desktop?.close();
-    } finally {
-      this.sessions.delete(owner);
-    }
+    return session.closing ??= Promise.resolve()
+      .then(() => session.desktop?.close())
+      .finally(() => this.sessions.delete(owner));
   }
 
   async close() {
-    await Promise.allSettled([
-      ...this.closing,
-      ...Array.from(this.sessions, ([owner, s]) => s.busy ? undefined : this.disconnect(owner, s)),
-    ]);
+    await Promise.allSettled(Array.from(this.sessions, ([owner, session]) => this.disconnect(owner, session)));
   }
 
   async execute(owner: string, name: string, input: Input, config: Config, signal: AbortSignal): Promise<ToolResult> {
@@ -89,17 +84,21 @@ export class Desktops {
       // A failed write can leave a remote protocol mid-message. Never replay
       // the batch or reuse a connection after an uncertain outcome.
       await this.disconnect(owner, session).catch(() => {});
-      if (signal.aborted) signal.throwIfAborted();
-      if (name === "start") return error(`Could not start ${session.source}. Check the source, credentials and required software.`);
+      signal.throwIfAborted();
+      if (name === "start") {
+        const type = config.sources[session.source].type;
+        const hint = type === "local" ? "Check the X display, X authority, scrot and xdotool."
+          : type === "rdp" ? "Check FreeRDP, Xvfb, the server certificate and credentials."
+          : "Check the VNC endpoint, authentication mode and credentials.";
+        return error(`Could not start ${session.source}. ${hint}`);
+      }
       const detail = name === "interact" ? ` Event ${completed + 1} failed and earlier events may have taken effect.` : "";
       return error(`Computer disconnected.${detail} Call start and look before continuing.`);
     } finally {
       if (this.sessions.get(owner) === session) {
         session.busy = false;
         session.timer = setTimeout(() => {
-          const closing = this.disconnect(owner, session).catch(() => {});
-          this.closing.add(closing);
-          void closing.finally(() => this.closing.delete(closing));
+          void this.disconnect(owner, session).catch(() => {});
         }, config.idleTimeoutMs);
         session.timer.unref();
       }
