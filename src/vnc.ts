@@ -1,7 +1,7 @@
 import { createCipheriv } from "node:crypto";
 import { createConnection, type Socket } from "node:net";
 import { PNG } from "pngjs";
-import type { Desktop, Frame, InputEvent, VncSource } from "./types";
+import type { Desktop, Frame, InputEvent, VncSource } from "./types.js";
 
 const MAX_PIXELS = 16_777_216;
 const MAX_CUT_TEXT = 16 * 1024 * 1024;
@@ -191,7 +191,7 @@ interface PixelFormat {
 
 const KEY_NAMES: Record<string, number> = {
   backspace: 0xff08, tab: 0xff09, enter: 0xff0d, return: 0xff0d, escape: 0xff1b, esc: 0xff1b,
-  insert: 0xff63, delete: 0xffff, home: 0xff50, end: 0xff57, pageup: 0xff55, pagedown: 0xff56,
+  insert: 0xff63, delete: 0xffff, home: 0xff50, end: 0xff57, pageup: 0xff55, page_up: 0xff55, pagedown: 0xff56, page_down: 0xff56,
   left: 0xff51, up: 0xff52, right: 0xff53, down: 0xff54, space: 0x20,
   shift: 0xffe1, lshift: 0xffe1, shift_l: 0xffe1, rshift: 0xffe2, shift_r: 0xffe2,
   control: 0xffe3, ctrl: 0xffe3, control_l: 0xffe3, control_r: 0xffe4,
@@ -202,7 +202,7 @@ for (let i = 1; i <= 12; i++) KEY_NAMES[`f${i}`] = 0xffbd + i;
 
 function keysym(key: string): { symbol: number; shift: boolean } {
   const normalized = key.toLowerCase();
-  if (KEY_NAMES[normalized] !== undefined) return { symbol: KEY_NAMES[normalized]!, shift: false };
+  if (Object.hasOwn(KEY_NAMES, normalized)) return { symbol: KEY_NAMES[normalized]!, shift: false };
   if (/^0x[0-9a-f]{1,8}$/i.test(key)) return { symbol: Number.parseInt(key.slice(2), 16) >>> 0, shift: false };
   const chars = [...key];
   if (chars.length !== 1) throw new Error(`Unsupported VNC key: ${key}`);
@@ -241,27 +241,29 @@ class VncDesktop implements Desktop {
   look(signal: AbortSignal): Promise<Frame> {
     return this.enqueue(async () => {
       this.assertUsable(signal);
-      const request = new Uint8Array(10);
-      request[0] = 3;
-      request[1] = 0;
-      request.set(u16(0), 2);
-      request.set(u16(0), 4);
-      request.set(u16(this.width), 6);
-      request.set(u16(this.height), 8);
-      await write(this.socket, request, signal);
+      // Request a full update even for a static screen. An incremental
+      // request may remain pending indefinitely until a pixel changes.
+      const request = () => write(this.socket, joined(
+        Uint8Array.of(3, 0), u16(0), u16(0), u16(this.width), u16(this.height),
+      ), signal);
+      await request();
       while (true) {
         this.assertUsable(signal);
         const type = (await this.reader.read(1, signal))[0]!;
         if (type === 0) {
-          await this.readUpdate(signal);
+          if (await this.readUpdate(signal)) {
+            // DesktopSize can be the only rectangle. The new framebuffer
+            // has no pixels until the server answers a fresh request.
+            await request();
+            continue;
+          }
           const image = new PNG({ width: this.width, height: this.height, colorType: 6 });
           image.data.set(this.pixels);
           const png = PNG.sync.write(image);
           return { png: new Uint8Array(png), width: this.width, height: this.height };
         }
         if (type === 1) {
-          await this.reader.read(5, signal);
-          const count = number16(await this.reader.read(2, signal));
+          const count = number16(await this.reader.read(5, signal), 3);
           await this.reader.read(count * 6, signal);
         } else if (type === 2) {
           continue;
@@ -291,14 +293,15 @@ class VncDesktop implements Desktop {
       } else if (event.type === "key") {
         const mapped = event.keys.map(keysym);
         const pressed: number[] = [];
+        const press = async (symbol: number) => {
+          if (pressed.includes(symbol)) return;
+          await this.key(symbol, true, signal);
+          pressed.push(symbol);
+        };
         try {
           for (const key of mapped) {
-            if (key.shift) {
-              await this.key(0xffe1, true, signal);
-              pressed.push(0xffe1);
-            }
-            await this.key(key.symbol, true, signal);
-            pressed.push(key.symbol);
+            if (key.shift) await press(0xffe1);
+            await press(key.symbol);
           }
         } finally {
           for (const symbol of pressed.reverse()) await this.key(symbol, false, signal);
@@ -318,12 +321,17 @@ class VncDesktop implements Desktop {
     }, signal);
   }
 
+  private closePromise: Promise<void> | undefined;
+
   close(): Promise<void> {
-    if (!this.closed) {
-      this.closed = true;
+    if (this.closePromise) return this.closePromise;
+    this.closed = true;
+    if (this.socket.closed) return Promise.resolve();
+    this.closePromise = new Promise((resolve) => {
+      this.socket.once("close", resolve);
       this.socket.destroy();
-    }
-    return Promise.resolve();
+    });
+    return this.closePromise;
   }
 
   private enqueue<T>(operation: () => Promise<T>, signal: AbortSignal): Promise<T> {
@@ -366,7 +374,8 @@ class VncDesktop implements Desktop {
     await write(this.socket, joined(Uint8Array.of(4, down ? 1 : 0), new Uint8Array(2), u32(symbol)), signal);
   }
 
-  private async readUpdate(signal: AbortSignal): Promise<void> {
+  private async readUpdate(signal: AbortSignal): Promise<boolean> {
+    let resized = false;
     await this.reader.read(1, signal);
     const count = number16(await this.reader.read(2, signal));
     if (count > 4096) throw new Error("VNC update contains too many rectangles");
@@ -379,9 +388,13 @@ class VncDesktop implements Desktop {
       const encoding = number32(header, 8) | 0;
       if (encoding === -223) {
         safeDimensions(width, height);
+        if (i !== count - 1) throw new Error("DesktopSize must end a VNC update.");
         this.width = width;
         this.height = height;
         this.pixels = new Uint8Array(width * height * 4);
+        this.pointerX = Math.min(this.pointerX, width - 1);
+        this.pointerY = Math.min(this.pointerY, height - 1);
+        resized = true;
         continue;
       }
       this.assertRect(x, y, width, height, this.width, this.height);
@@ -408,6 +421,7 @@ class VncDesktop implements Desktop {
         throw new Error(`VNC server used unsupported encoding ${encoding}`);
       }
     }
+    return resized;
   }
 
   private assertRect(x: number, y: number, width: number, height: number, frameWidth: number, frameHeight: number): void {
@@ -491,7 +505,10 @@ export async function openVnc(source: VncSource, password: string | undefined, s
       if (securityType === 0) throw new Error(`VNC server refused connection: ${await readText(reader, signal)}`);
     } else {
       const count = (await reader.read(1, signal))[0]!;
-      if (count === 0) throw new Error(`VNC server refused connection: ${await readText(reader, signal)}`);
+      if (count === 0) {
+        const reason = hasReason ? await readText(reader, signal) : "";
+        throw new Error(`VNC server refused connection${reason ? `: ${reason}` : ""}`);
+      }
       const types = await reader.read(count, signal);
       if (source.username !== undefined) {
         if (!types.includes(19)) throw new Error("VNC server does not offer VeNCrypt for username authentication");
@@ -514,10 +531,12 @@ export async function openVnc(source: VncSource, password: string | undefined, s
       if (password !== undefined || source.username !== undefined) throw new Error("Refusing unauthenticated VNC with credentials configured");
       if (hasReason) await readSecurityResult(reader, signal, true);
     } else if (securityType === 2) {
+      if (source.username !== undefined) throw new Error("VNC server does not support username authentication.");
       if (password === undefined) throw new Error("VNC server requires a password");
       await write(socket, vncResponse(password, await reader.read(16, signal)), signal);
       await readSecurityResult(reader, signal, hasReason);
     } else if (securityType === 19) {
+      if (source.username === undefined || password === undefined) throw new Error("VNC username and password required.");
       const version = await reader.read(2, signal);
       if (version[0] !== 0 || version[1]! < 2) throw new Error("Unsupported VeNCrypt version");
       await write(socket, Uint8Array.of(0, 2), signal);
@@ -528,8 +547,8 @@ export async function openVnc(source: VncSource, password: string | undefined, s
       for (let i = 0; i < subtypeCount; i++) subtypes.add(number32(await reader.read(4, signal)));
       if (!subtypes.has(256)) throw new Error("VNC server does not offer VeNCrypt Plain authentication");
       await write(socket, u32(256), signal);
-      const username = new TextEncoder().encode(source.username!);
-      const pass = new TextEncoder().encode(password!);
+      const username = new TextEncoder().encode(source.username);
+      const pass = new TextEncoder().encode(password);
       if (username.length > 1024 || pass.length > 1024) throw new Error("VNC username or password is too long");
       await write(socket, joined(u32(username.length), u32(pass.length), username, pass), signal);
       await readSecurityResult(reader, signal, hasReason);
@@ -539,8 +558,8 @@ export async function openVnc(source: VncSource, password: string | undefined, s
 
     await write(socket, Uint8Array.of(1), signal);
     const serverInit = await reader.read(24, signal);
-    let width = number16(serverInit, 0);
-    let height = number16(serverInit, 2);
+    const width = number16(serverInit, 0);
+    const height = number16(serverInit, 2);
     safeDimensions(width, height);
     const format = pixelFormat(serverInit.subarray(4, 20));
     const nameLength = number32(serverInit, 20);

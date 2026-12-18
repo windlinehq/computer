@@ -1,7 +1,7 @@
 import { createServer, type Server, type Socket } from "node:net";
 import { PNG } from "pngjs";
 import { afterEach, describe, expect, it } from "bun:test";
-import { openVnc } from "../src/vnc";
+import { openVnc } from "../src/vnc.js";
 
 const fixtures: Fixture[] = [];
 
@@ -16,19 +16,31 @@ interface Fixture {
 class PeerReader {
   private buffer = Buffer.alloc(0);
   private waiters: (() => void)[] = [];
+  private failure: Error | undefined;
 
   constructor(socket: Socket) {
     socket.on("data", (chunk) => {
       this.buffer = Buffer.concat([this.buffer, Buffer.from(chunk)]);
       for (const wake of this.waiters.splice(0)) wake();
     });
+    socket.on("error", (error) => this.fail(error));
+    socket.on("close", () => this.fail(new Error("Fixture connection closed")));
   }
 
   async read(size: number): Promise<Buffer> {
-    while (this.buffer.length < size) await new Promise<void>((resolve) => this.waiters.push(resolve));
+    while (this.buffer.length < size) {
+      if (this.failure) throw this.failure;
+      await new Promise<void>((resolve) => this.waiters.push(resolve));
+    }
     const out = this.buffer.subarray(0, size);
     this.buffer = this.buffer.subarray(size);
     return out;
+  }
+
+  private fail(error: Error): void {
+    if (this.failure) return;
+    this.failure = error;
+    for (const wake of this.waiters.splice(0)) wake();
   }
 }
 
@@ -132,6 +144,12 @@ describe("openVnc", () => {
       expect(keys.map((key) => [key[1], key.readUInt32BE(4)])).toEqual([
         [1, 0xffe3], [1, 0xffe1], [1, 97], [0, 97], [0, 0xffe1], [0, 0xffe3],
       ]);
+      const typed = [];
+      for (let i = 0; i < 8; i++) typed.push(await reader.read(8));
+      expect(typed.map((key) => [key[1], key.readUInt32BE(4)])).toEqual([
+        [1, 0xffe1], [1, 97], [0, 97], [0, 0xffe1],
+        [1, 0xffe1], [1, 49], [0, 49], [0, 0xffe1],
+      ]);
       const nextRequest = await reader.read(10);
       expect(nextRequest[0]).toBe(3);
       expect(nextRequest[1]).toBe(0);
@@ -149,6 +167,7 @@ describe("openVnc", () => {
     await desktop.input({ type: "move", x: 1, y: 1 }, signal);
     await desktop.input({ type: "click", button: "right" }, signal);
     await desktop.input({ type: "key", keys: ["Control_L", "A"] }, signal);
+    await desktop.input({ type: "type", text: "A!" }, signal);
     const secondFrame = await desktop.look(signal);
     expect([secondFrame.width, secondFrame.height]).toEqual([2, 2]);
     await desktop.close();
@@ -195,13 +214,13 @@ describe("openVnc", () => {
       const usernameLength = lengths.readUInt32BE(0);
       const passwordLength = lengths.readUInt32BE(4);
       const credentials = await reader.read(usernameLength + passwordLength);
-      expect(credentials.subarray(0, usernameLength).toString()).toBe("alice");
+      expect(credentials.subarray(0, usernameLength).toString()).toBe("operator");
       expect(credentials.subarray(usernameLength).toString()).toBe("secret");
       socket.write(u32(0));
       await sendServerInit(socket, reader);
     });
     const desktop = await openVnc(
-      { type: "vnc", host: "127.0.0.1", port: fixture.port, username: "alice" },
+      { type: "vnc", host: "127.0.0.1", port: fixture.port, username: "operator" },
       "secret",
       new AbortController().signal,
     );
@@ -229,3 +248,40 @@ describe("openVnc", () => {
     await expect(opening).rejects.toThrow("stop now");
   });
 });
+
+it("requests fresh pixels after a DesktopSize update and consumes color map messages", async () => {
+  const fixture = await startFixture(async (socket, reader) => {
+    await noneHandshake(socket, reader);
+    await reader.read(10);
+    socket.write(concat(
+      Buffer.from([1, 0]), u16(0), u16(1), Buffer.alloc(6),
+      Buffer.from([0, 0, 0, 1]), u16(0), u16(0), u16(3), u16(1), u32(-223),
+    ));
+    const next = await reader.read(10);
+    expect([...next]).toEqual([3, 0, 0, 0, 0, 0, 0, 3, 0, 1]);
+    socket.write(concat(Buffer.from([0, 0, 0, 1]), u16(0), u16(0), u16(3), u16(1), u32(0), Buffer.alloc(12, 255)));
+  });
+  const signal = AbortSignal.timeout(1500);
+  const desktop = await openVnc({ type: "vnc", host: "127.0.0.1", port: fixture.port }, undefined, signal);
+  try {
+    const frame = await desktop.look(signal);
+    expect([frame.width, frame.height]).toEqual([3, 1]);
+    expect([...PNG.sync.read(Buffer.from(frame.png)).data]).toEqual(Array(12).fill(255));
+  } finally {
+    await desktop.close();
+  }
+});
+
+it("closes promptly if the server disconnects during a capture", async () => {
+  const fixture = await startFixture(async (socket, reader) => {
+    await noneHandshake(socket, reader);
+    await reader.read(10);
+    socket.end();
+  });
+  const signal = AbortSignal.timeout(1500);
+  const desktop = await openVnc({ type: "vnc", host: "127.0.0.1", port: fixture.port }, undefined, signal);
+  await expect(desktop.look(signal)).rejects.toThrow("closed");
+  await Bun.sleep(20);
+  await desktop.close();
+  expect(signal.aborted).toBe(false);
+}, 2000);
