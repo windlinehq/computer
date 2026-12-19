@@ -16,7 +16,17 @@ test("the manifest permits named sources and rejects inline passwords and ambigu
   const vnc = { type: "vnc", host, username: "test", passwordEnv: "VNC_PASS" };
   const rdp = { type: "rdp", host, username: "test", passwordSecret: "secret:desktop:vault" };
   expect(validate({ sources: { x: { type: "local", display: ":1" }, vnc, rdp } })).toBe(true);
+  expect(validate({ sources: {
+    x: { type: "local-desktop" }, vnc: { ...vnc, type: "vnc-desktop" },
+    windows: { ...rdp, type: "rdp-desktop" }, scratch: { type: "virtual-desktop" },
+  } })).toBe(true);
+  const providers = { local: { type: "local", input: "ydotool" } };
+  expect(validate({ providers, defaultProvider: "local" })).toBe(true);
+  expect(validate({ providers, sources: providers })).toBe(false);
+  expect(validate({ defaultSource: "local", defaultProvider: "local" })).toBe(false);
   for (const invalid of [
+    { ...providers.local, display: ":1" }, { type: "local", input: "shell" },
+    { type: "virtual-desktop", width: 0 }, { type: "virtual-desktop", host },
     { ...vnc, password: "test" }, { ...vnc, passwordSecret: "secret:x" }, { ...rdp, port: 65536 },
     { type: "local", display: "remote:0" }, { type: "rdp", host }, { type: "vnc", host, username: "test" },
   ]) expect(validate({ sources: { invalid } })).toBe(false);
@@ -164,7 +174,7 @@ test("disabling a source disconnects it, invalidates direct calls and never sile
   expect(await start({ source: "local" })).toMatchObject({ errorCode: "TOOL_INVALID_INPUT" });
   expect(await start()).toMatchObject({ errorCode: "TOOL_INVALID_INPUT" });
   expect(await probe()).toMatchObject({ ok: false, code: "DISABLED" });
-  expect((await provider.scope.getTool(caller, "start"))?.inputSchema).toMatchObject({ required: ["source"] });
+  expect((await provider.scope.getTool(caller, "start"))?.inputSchema).toMatchObject({ properties: { provider: { enum: ["remote"] } } });
   await set("enabled.remote", false);
   expect(await provider.scope.listTools(caller)).toEqual([]);
   await set("enabled.local", true);
@@ -175,5 +185,26 @@ test("disabling a source disconnects it, invalidates direct calls and never sile
   const restored = await openSettings(context, desktops);
   expect(restored.current().screenshotQuality).toBe(77);
   expect(Object.keys(restored.current().sources)).toEqual(["local"]);
+  restored.dispose();
+});
+
+test("implicit local honors legacy local calls and disabled settings", async () => {
+  await using dir = await mkdtempDisposable(join(import.meta.dir, ".settings-"));
+  const context = { ...fixture(dir.path), config: { defaultSource: "local" } } as PluginContext;
+  const desktops = new Desktops(async () => ({
+    async look() { throw new Error(); }, async input() {}, async close() {},
+  }));
+  const settings = await openSettings(context, desktops);
+  const provider = tools(context, settings.current, desktops);
+  expect(settings.current().defaultSource).toBe("local");
+  const result = await provider.scope.invokeTool({ caller: "plugin:test" }, {
+    name: "start", input: { source: "local" }, callId: "local",
+  });
+  expect(result.content[0]).toMatchObject({ text: expect.stringContaining("Using local") });
+  await provider.close();
+  settings.dispose();
+  await Bun.write(join(dir.path, "settings.json"), JSON.stringify({ defaultSource: "local", "enabled.local": false }));
+  const restored = await openSettings(context, desktops);
+  expect(restored.current().sources).toEqual({});
   restored.dispose();
 });

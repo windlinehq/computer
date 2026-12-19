@@ -53,6 +53,12 @@ export function tools(context: PluginContext, current: () => Config, desktops: D
         [ownerUserId, sessionId, projectId, workspaceDir, runId].some(v => v !== undefined && typeof v !== "string") ||
         (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647)))
       return invalid(`Invalid input for ${name}. Check its schema.`);
+    if (name === "start") {
+      if (input.source && input.provider) return invalid("Choose either provider or source.");
+      if (input.fresh && input.id) return invalid("Choose either fresh or an existing id.");
+      if (!input.source && !input.provider && !Object.hasOwn(config.sources, config.defaultSource))
+        return invalid("Choose an enabled provider.");
+    }
     if (records.has(callId)) return invalid("Call ID already used.");
 
     const owner = JSON.stringify([caller, ownerUserId, sessionId]);

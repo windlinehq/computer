@@ -13,25 +13,46 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
     "$defs": {
+      "providers": {
+        "type": "object",
+        "minProperties": 1,
+        "maxProperties": 32,
+        "propertyNames": { "$ref": "#/$defs/name" },
+        "additionalProperties": {
+          "oneOf": [{ "$ref": "#/$defs/virtual" }, { "$ref": "#/$defs/local" }, { "$ref": "#/$defs/vnc" }, { "$ref": "#/$defs/rdp" }]
+        }
+      },
       "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
       "host": { "type": "string", "maxLength": 253, "pattern": "^[A-Za-z0-9:][A-Za-z0-9.:-]*$" },
       "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
       "account": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f]+$" },
       "env": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
       "secret": { "type": "string", "pattern": "^(?:[^:\\s]+|secret:[^:\\s]+(?::[^:\\s]+)?)$" },
+      "virtual": {
+        "type": "object",
+        "properties": {
+          "type": { "const": "virtual-desktop" },
+          "width": { "type": "integer", "minimum": 640, "maximum": 4096 },
+          "height": { "type": "integer", "minimum": 480, "maximum": 2160 }
+        },
+        "required": ["type"],
+        "additionalProperties": false
+      },
       "local": {
         "type": "object",
         "properties": {
-          "type": { "const": "local" },
+          "type": { "enum": ["local-desktop", "local"] },
+          "input": { "enum": ["ydotool", "xdotool"] },
           "display": { "type": "string", "pattern": "^:[0-9]+(?:\\.[0-9]+)?$" }
         },
         "required": ["type"],
+        "not": { "required": ["display", "input"], "properties": { "input": { "const": "ydotool" } } },
         "additionalProperties": false
       },
       "vnc": {
         "type": "object",
         "properties": {
-          "type": { "const": "vnc" },
+          "type": { "enum": ["vnc-desktop", "vnc"] },
           "host": { "$ref": "#/$defs/host" },
           "port": { "$ref": "#/$defs/port" },
           "username": { "$ref": "#/$defs/account" },
@@ -46,7 +67,7 @@
       "rdp": {
         "type": "object",
         "properties": {
-          "type": { "const": "rdp" },
+          "type": { "enum": ["rdp-desktop", "rdp"] },
           "host": { "$ref": "#/$defs/host" },
           "port": { "$ref": "#/$defs/port" },
           "username": { "$ref": "#/$defs/account" },
@@ -61,16 +82,14 @@
         "additionalProperties": false
       }
     },
+    "allOf": [
+      { "not": { "required": ["sources", "providers"] } },
+      { "not": { "required": ["defaultProvider", "defaultSource"] } }
+    ],
     "properties": {
-      "sources": {
-        "type": "object",
-        "minProperties": 1,
-        "maxProperties": 32,
-        "propertyNames": { "$ref": "#/$defs/name" },
-        "additionalProperties": {
-          "oneOf": [{ "$ref": "#/$defs/local" }, { "$ref": "#/$defs/vnc" }, { "$ref": "#/$defs/rdp" }]
-        }
-      },
+      "providers": { "$ref": "#/$defs/providers" },
+      "sources": { "$ref": "#/$defs/providers" },
+      "defaultProvider": { "$ref": "#/$defs/name" },
       "screenshotQuality": { "type": "integer", "minimum": 1, "maximum": 100 },
       "defaultSource": { "$ref": "#/$defs/name" },
       "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 300000 },

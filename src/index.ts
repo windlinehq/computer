@@ -3,7 +3,7 @@ import type { PluginDefinition, SettingsScopeProvider, ToolsScopeProvider } from
 import { Desktops } from "./desktops.js";
 import { tools } from "./provider.js";
 import { openSettings, passwordFor } from "./settings.js";
-import { openX11 } from "./x11.js";
+import { openLocal } from "./local.js";
 import { openVnc } from "./vnc.js";
 import { openRdp } from "./rdp.js";
 
@@ -29,7 +29,7 @@ export default {
   eventSchemas: SETTINGS_EVENT_SCHEMAS,
   async init(context) {
     const desktops = new Desktops(async (source, signal) => {
-      if (source.type === "local") return openX11(source, signal);
+      if (source.type === "local") return openLocal(source, signal);
       // A secret provider may still be waiting when this call is cancelled.
       const stopped = Promise.withResolvers<never>();
       const abort = () => stopped.reject(signal.reason);
@@ -41,7 +41,7 @@ export default {
       } finally {
         signal.removeEventListener("abort", abort);
       }
-    });
+    }, message => context.log(message));
     const settings = await openSettings(context, desktops);
     state = { settings, tools: tools(context, settings.current, desktops) };
   },

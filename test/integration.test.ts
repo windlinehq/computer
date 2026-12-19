@@ -63,15 +63,16 @@ test.skipIf(!available)("Core drives a private display through X11 and password-
       await writeFile(join(home, "config.toml"), `
 [windline-computer]
 timeoutMs = 3000
-[windline-computer.sources.testx]
-type = "local"
+defaultProvider = "testx"
+[windline-computer.providers.testx]
+type = "local-desktop"
 display = "${display}"
-[windline-computer.sources.testvnc]
-type = "vnc"
+[windline-computer.providers.testvnc]
+type = "vnc-desktop"
 host = "127.0.0.1"
 port = ${port}
 passwordSecret = "secret:fixture:test-client"
-[windline-computer.sources.blocked]
+[windline-computer.providers.blocked]
 type = "vnc"
 host = "127.0.0.1"
 port = ${port}
@@ -94,7 +95,7 @@ passwordSecret = "secret:blocked:test-client"
         expect(timedOut).toMatchObject({ errorCode: "TOOL_TIMEOUT", cancelled: true });
         for (const [source, target] of [["testx", 20], ["testvnc", 111]] as const) {
           if (vnc.exitCode !== null) throw new Error("TigerVNC failed to start.");
-          await invoke("start", { source });
+          await invoke("start", { provider: source });
           for (let i = 0; i < 2; i++) {
             const result = await invoke("look");
             const image = result.content.find(part => part.type === "image");

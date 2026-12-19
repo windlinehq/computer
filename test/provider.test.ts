@@ -19,6 +19,7 @@ function fixture(png: Uint8Array = new Uint8Array([255, 127])) {
     tokens: { verifyDelegation: () => ({ userId: "owner" }) },
   } as unknown as PluginContext;
   const log: (string | InputEvent)[] = [];
+  const diagnostics: string[] = [];
   const provider = tools(context, () => config, new Desktops(async source => {
     log.push(source.type);
     return {
@@ -29,11 +30,11 @@ function fixture(png: Uint8Array = new Uint8Array([255, 127])) {
       },
       async close() { log.push("closed"); },
     };
-  }));
+  }, message => diagnostics.push(message)));
   let id = 0;
   const invoke = (name: string, input: unknown = {}, request: Partial<ToolInvocationRequest> = {}) =>
     provider.scope.invokeTool(caller, { name, input, callId: String(++id), ...request });
-  return { ...provider, invoke, config, log, [Symbol.asyncDispose]: provider.close };
+  return { ...provider, diagnostics, invoke, config, log, [Symbol.asyncDispose]: provider.close };
 }
 
 test("catalog, live default and native-size image content", async () => {
@@ -41,7 +42,7 @@ test("catalog, live default and native-size image content", async () => {
   expect((await f.scope.listTools(caller)).map(t => t.name)).toEqual(["start", "look", "interact", "stop"]);
   expect((await f.scope.listTools(caller, { prefix: "int", tags: ["computer"] }))).toHaveLength(1);
   f.config.defaultSource = "other";
-  expect((await f.scope.getTool(caller, "start"))?.inputSchema).toMatchObject({ properties: { source: { default: "other" } } });
+  expect((await f.scope.getTool(caller, "start"))?.inputSchema).toMatchObject({ properties: { provider: { default: "other" } } });
   await f.invoke("start");
   const result = await f.invoke("look", {}, { callId: "screen" });
   expect(result.content[0]).toMatchObject({ text: expect.stringContaining("(19,9)") });
@@ -71,7 +72,7 @@ test("validates the whole batch before dispatch and sends events once in order",
   expect(await f.scope.getToolRun(other, req.callId)).toBeNull();
 });
 
-test("connections belong to one session and a source cannot be driven concurrently", async () => {
+test("sessions share a source with independent connections and an updated count", async () => {
   await using f = fixture();
   expect((await f.invoke("start", { source: "constructor" })).errorCode).toBe("TOOL_INVALID_INPUT");
   expect((await f.invoke("start", { password: "no" })).errorCode).toBe("TOOL_INVALID_INPUT");
@@ -80,12 +81,17 @@ test("connections belong to one session and a source cannot be driven concurrent
   await f.invoke("start");
   expect((await f.invoke("start", { source: "other" })).isError).toBe(true);
   expect((await f.invoke("look", {}, { sessionId: "unrelated" })).isError).toBe(true);
-  expect((await f.invoke("start", {}, { sessionId: "unrelated" })).isError).toBe(true);
+  const second = { sessionId: "unrelated" };
+  const count = async (request = {}) => (await f.invoke("start", {}, request)).content[0];
+  expect(await count()).toMatchObject({ text: expect.stringContaining("1 session is connected") });
+  expect(await count(second)).toMatchObject({ text: expect.stringContaining("2 sessions are connected") });
+  expect(await count()).toMatchObject({ text: expect.stringContaining("2 sessions are connected") });
   await f.scope.invokeTool(other, { callId: "other", name: "stop", input: {} });
-  expect(f.log).toEqual(["local"]);
+  expect(f.log).toEqual(["local", "local"]);
   await f.invoke("stop");
-  await f.invoke("start", {}, { sessionId: "unrelated" });
-  expect(f.log).toEqual(["local", "closed", "local"]);
+  expect((await f.invoke("look", {}, second)).isError).toBeFalsy();
+  expect(await count(second)).toMatchObject({ text: expect.stringContaining("1 session is connected") });
+  expect(f.log).toEqual(["local", "local", "closed"]);
 });
 
 test("cancel, timeout and unload interrupt waits and close desktops", async () => {
@@ -112,7 +118,25 @@ test("backend failures stop the batch and redact errors", async () => {
   const result = await f.invoke("interact", { events: [{ type: "move", x: 20, y: 0 }, { type: "click" }] });
   expect(result.errorCode).toBe("TOOL_EXECUTION_ERROR");
   expect(JSON.stringify(result)).not.toContain("private");
+  expect(f.diagnostics.join(" ")).not.toContain("private");
+  expect(f.diagnostics[1]).toContain("connection=1 backend=local tool=interact disconnect stage=input event=1 type=move");
   expect(f.log).toEqual(["local", "closed"]);
+});
+
+test("capture errors identify the failing stage without logging paths", async () => {
+  await using f = fixture();
+  const messages: string[] = [];
+  const desktops = new Desktops(async () => ({
+    async look() { throw Object.assign(new Error("private path"), { code: "EDQUOT" }); },
+    async input() {},
+    async close() {},
+  }), message => messages.push(message));
+  const signal = new AbortController().signal;
+  await desktops.execute("owner", "start", {}, f.config, signal);
+  await desktops.execute("owner", "look", {}, f.config, signal);
+  expect(messages[1]).toContain("tool=look disconnect stage=capture");
+  expect(messages[1]).toContain("reason=EDQUOT");
+  expect(messages[1]).not.toContain("private");
 });
 
 test("idle sessions release their source", async () => {
@@ -186,6 +210,73 @@ test("unload cancels and drains a pending connection test", async () => {
   await desktops.close();
   expect(aborted).toBe(true);
   expect(await pending).toEqual({ ok: false, text: "Connection test failed." });
+});
+
+test("fixed providers always resolve to one desktop and reject destruction", async () => {
+  await using f = fixture();
+  f.config.sources.scratch = { type: "virtual-desktop" };
+  const provider = "local";
+  expect((await f.invoke("start", { provider, id: "missing" })).isError).toBe(true);
+  expect((await f.invoke("start", { provider, fresh: true, id: provider })).errorCode).toBe("TOOL_INVALID_INPUT");
+  expect((await f.invoke("start", { provider, source: provider })).errorCode).toBe("TOOL_INVALID_INPUT");
+  expect((await f.invoke("start", { provider, fresh: true })).isError).toBeFalsy();
+  expect((await f.invoke("start", { provider, id: provider })).isError).toBeFalsy();
+  await f.invoke("stop");
+  expect((await f.invoke("destroy", { provider, id: provider })).isError).toBe(true);
+  expect(f.log).toEqual(["local", "closed"]);
+});
+
+test.skipIf(!["Xvfb", "xdotool", "scrot"].every(tool => Bun.which(tool)))(
+  "virtual desktops survive detachment, share by ID and are destroyed independently", async () => {
+    await using f = fixture();
+    const provider = "lab";
+    f.config.sources.lab = f.config.sources.spare = { type: "virtual-desktop", width: 640, height: 480 };
+    const list = async () => {
+      const part = (await f.invoke("list", { provider })).content[0];
+      if (part.type !== "text") throw new Error("Missing list");
+      return JSON.parse(part.text)[0].desktops;
+    };
+    const second = { sessionId: "second" };
+    expect((await f.invoke("start", { provider })).isError).toBe(true);
+    expect((await f.invoke("start", { provider, fresh: true })).isError).toBeFalsy();
+    const [{ id }] = await list();
+    expect((await f.invoke("start", { provider: "spare", id }, second)).isError).toBe(true);
+    expect((await f.invoke("start", { provider, id }, second)).isError).toBeFalsy();
+    expect(await list()).toEqual([{ id, sessions: 2, canDestroy: true }]);
+    await f.invoke("stop");
+    expect((await f.invoke("destroy", { provider, id })).isError).toBe(true);
+    await f.invoke("stop", {}, second);
+    expect((await f.invoke("start", { provider, fresh: true })).isError).toBeFalsy();
+    const [, other] = await list();
+    expect(other.id).not.toBe(id);
+    expect((await f.invoke("start", { provider, id }, second)).isError).toBeFalsy();
+    expect((await f.invoke("look", {}, second)).content[0]).toMatchObject({ text: expect.stringContaining("640 x 480") });
+    await f.invoke("stop", {}, second);
+    expect((await f.invoke("destroy", { provider, id })).isError).toBeFalsy();
+    expect(await list()).toEqual([other]);
+    expect((await f.invoke("start", { provider, id }, second)).isError).toBe(true);
+    expect((await f.invoke("look")).isError).toBeFalsy();
+  });
+
+test("input batches serialize per desktop, reads and independent desktops stay available", async () => {
+  await using f = fixture();
+  const first = { sessionId: "first" }, second = { sessionId: "second" }, third = { sessionId: "third" };
+  await f.invoke("start", {}, first);
+  await f.invoke("start", {}, second);
+  await f.invoke("start", {}, third);
+  await f.invoke("start", { provider: "other" });
+  const type = (text: string): InputEvent => ({ type: "type", text });
+  const batch = f.invoke("interact", { events: [type("begin"), { type: "wait", ms: 150 }, type("end")] }, first);
+  const cancelled = f.invoke("interact", { events: [type("cancelled")] }, { ...second, timeoutMs: 15 });
+  const next = f.invoke("interact", { events: [type("next")] }, third);
+  expect((await cancelled).errorCode).toBe("TOOL_TIMEOUT");
+  expect((await f.invoke("interact", { events: [type("independent")] })).isError).toBeFalsy();
+  await f.invoke("start", {}, second);
+  expect((await f.invoke("look", {}, second)).isError).toBeFalsy();
+  expect(f.log).not.toContainEqual(type("end"));
+  expect((await batch).isError).toBeFalsy();
+  expect((await next).isError).toBeFalsy();
+  expect(f.log.filter(e => typeof e !== "string")).toEqual([type("begin"), type("independent"), type("end"), type("next")]);
 });
 
 test("the same session keeps its desktop across project moves", async () => {

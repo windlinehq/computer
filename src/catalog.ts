@@ -1,5 +1,6 @@
 import Ajv2020 from "ajv/dist/2020.js";
 import type { ToolSpec } from "@windline/sdk";
+import { canCreate } from "./desktop-providers.js";
 import type { ComputerEvent, Config } from "./types.js";
 
 const integer = (minimum: number, maximum: number) => ({ type: "integer", minimum, maximum });
@@ -28,7 +29,13 @@ const events = {
   },
 };
 
-export type Input = { source?: string; events?: ComputerEvent[] };
+export type Input = { source?: string; provider?: string; id?: string; fresh?: boolean; events?: ComputerEvent[] };
+
+export function toolNames(config: Config) {
+  const providers = Object.values(config.sources);
+  if (!providers.length) return [];
+  return ["start", ...(providers.some(canCreate) ? ["list", "destroy"] : []), "look", "interact", "stop"];
+}
 
 export function catalog(config: Config) {
   const names = Object.keys(config.sources).sort();
@@ -36,17 +43,29 @@ export function catalog(config: Config) {
   function tool(name: string, description: string, inputSchema = object({})) {
     const spec: ToolSpec = {
       name, provider: "windline-computer", description, inputSchema, tags: ["computer", "desktop"],
-      idempotency: name === "look" ? "read_only" : "non_idempotent",
+      idempotency: name === "look" || name === "list" ? "read_only" : "non_idempotent",
     };
     return [name, { spec, validate: ajv.compile<Input>(inputSchema) }] as const;
   }
   if (!names.length) return new Map<string, ReturnType<typeof tool>[1]>();
   const hasDefault = names.includes(config.defaultSource);
+  const managed = names.filter(name => canCreate(config.sources[name]));
+  const selectable = config.implicitLocal ? [...names, "local-desktop"] : names;
+  const provider = { type: "string", enum: selectable, ...(hasDefault ? { default: config.defaultSource } : {}) };
+  const id = { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" };
   const entries = new Map([
-    tool("start", "Start using a computer in this session. Call look next. Stop before switching sources.",
-      object({ source: { type: "string", enum: names,
-        ...(hasDefault ? { default: config.defaultSource } : {}) } }, hasDefault ? [] : ["source"])),
-    tool("look", "Capture the active computer at native resolution. Use the image pixel coordinates for interact, with (0,0) at top left."),
+    tool("start", managed.length
+      ? "Attach by provider and desktop id, or use fresh:true to create a desktop. Stop before switching. Call look next."
+      : "Connect this session to a shared desktop. Stop before switching. Call look next.",
+      object({ provider, source: { type: "string", enum: selectable, description: "Legacy alias for provider." },
+        ...(managed.length ? { id, fresh: { type: "boolean" } } : {}) })),
+    ...(managed.length ? [
+      tool("list", "List providers, desktop IDs and connected session counts.",
+        object({ provider: { type: "string", enum: names } })),
+      tool("destroy", "Permanently destroy a detached desktop. All sessions must stop first.",
+        object({ provider: { type: "string", enum: managed }, id }, ["provider", "id"])),
+    ] : []),
+    tool("look", "Capture the active desktop. Use the image pixel coordinates for interact, with (0,0) at top left."),
     tool("interact", "Send events in order to the active computer. Move before clicking. Click defaults to one left click. Type inserts text, key presses a chord, and wait pauses in milliseconds. Call look to check the result.",
       object({ events }, ["events"])),
     tool("stop", "Disconnect this session's computer without shutting down the desktop."),

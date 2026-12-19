@@ -1,13 +1,15 @@
-export type LocalSource = { type: "local"; display?: string };
+export type LocalSource = { type: "local"; display?: string; input?: "ydotool" | "xdotool" };
 type Remote = { host: string; port?: number; passwordEnv?: string; passwordSecret?: string };
 export type VncSource = Remote & { type: "vnc"; username?: string };
 export type RdpSource = Remote & {
   type: "rdp"; username: string; domain?: string; width?: number; height?: number;
 };
-export type Source = LocalSource | VncSource | RdpSource;
+export type FixedSource = LocalSource | VncSource | RdpSource;
+export type Source = FixedSource | { type: "virtual-desktop"; width?: number; height?: number };
 export interface Config {
   sources: Record<string, Source>;
   defaultSource: string;
+  implicitLocal?: boolean;
   screenshotQuality: number;
   timeoutMs: number;
   idleTimeoutMs: number;
@@ -30,6 +32,7 @@ export interface Frame {
 
 export interface Desktop {
   look(signal: AbortSignal): Promise<Frame>;
+  validateInput?(event: InputEvent): string | undefined;
   input(event: InputEvent, signal: AbortSignal): Promise<void>;
   close(): Promise<void>;
 }

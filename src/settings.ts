@@ -1,6 +1,7 @@
 import { createSettingsProvider, validateSettingValue, type PluginContext, type SettingInput, type SettingsItem, type SettingsPatch } from "@windline/sdk";
 import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { toolNames } from "./catalog.js";
 import type { Desktops } from "./desktops.js";
 import type { Config, Source } from "./types.js";
 
@@ -13,12 +14,21 @@ const limits = { timeoutMs: 300_000, idleTimeoutMs: 86_400_000 };
 export async function openSettings(context: PluginContext, desktops: Desktops) {
   // Core validates the source map against windline.json. Keep destinations and
   // credential selectors together under the operator's control.
-  const config = context.config as Partial<Config>;
-  const sources = config.sources ?? { local: { type: "local" } };
+  const config = context.config as Partial<Config> & { providers?: Config["sources"]; defaultProvider?: string };
+  const implicitLocal = !config.sources && !config.providers;
+  const defaultName = config.defaultProvider ?? config.defaultSource;
+  const configured = config.providers ?? config.sources ?? { local: { type: "local" } };
+  const sources: Config["sources"] = {};
+  for (const [name, source] of Object.entries(configured)) {
+    // Normalize the manifest's provider names to the existing connection types.
+    sources[name] = source.type === "virtual-desktop" ? source :
+      { ...source, type: source.type.replace(/-desktop$/, "") } as Source;
+  }
   const names = Object.keys(sources).sort();
   const startup: Config = {
     sources,
-    defaultSource: config.defaultSource ?? (names.includes("local") ? "local" : names[0]),
+    defaultSource: implicitLocal && defaultName === "local-desktop" ? "local" :
+      defaultName ?? (names.includes("local") ? "local" : names[0]),
     screenshotQuality: config.screenshotQuality ?? 100,
     timeoutMs: config.timeoutMs ?? 60_000,
     idleTimeoutMs: config.idleTimeoutMs ?? 600_000,
@@ -28,8 +38,8 @@ export async function openSettings(context: PluginContext, desktops: Desktops) {
   const live = { kind: "input", mode: "live" } as const;
   const inputs: SettingInput[] = [
     {
-      ...live, id: "defaultSource", label: "Default source", type: "select",
-      description: "When the default is disabled, start requires an explicit source.",
+      ...live, id: "defaultSource", label: "Default provider", type: "select",
+      description: "When the default is disabled, start requires an explicit provider.",
       options: names.map(value => ({ value, label: `${value} (${sources[value].type})` })),
       default: startup.defaultSource,
     },
@@ -47,8 +57,8 @@ export async function openSettings(context: PluginContext, desktops: Desktops) {
   for (const name of names) {
     const source = sources[name];
     const controls: SettingInput[] = [{
-      ...live, id: `enabled.${name}`, label: "Enable source", type: "boolean", default: true,
-      description: "Turning this off disconnects sessions using this desktop and stops new connections.",
+      ...live, id: `enabled.${name}`, label: "Enable provider", type: "boolean", default: true,
+      description: "Turning this off disconnects sessions and destroys virtual desktops on this provider.",
     }];
     if (source.type === "rdp") {
       controls.push({
@@ -79,10 +89,13 @@ export async function openSettings(context: PluginContext, desktops: Desktops) {
     values = JSON.parse(await readFile(file, "utf8"));
     if (!values || typeof values !== "object" || Array.isArray(values))
       throw new Error("Invalid saved computer settings.");
+    if (implicitLocal && values["enabled.local-desktop"] !== undefined)
+      values["enabled.local"] = values["enabled.local-desktop"];
     // A source can be removed or change type between restarts.
     for (const id of Object.keys(values) as (keyof Overrides)[]) {
       if (!fields.has(id) && /^(enabled|resolution)\./.test(id)) delete values[id];
     }
+    if (implicitLocal && values.defaultSource === "local-desktop") values.defaultSource = "local";
     if (validate(values).length) throw new Error("Invalid saved computer settings. Check settings.json against the configured sources.");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -98,6 +111,7 @@ export async function openSettings(context: PluginContext, desktops: Desktops) {
     }
     return {
       sources: enabled,
+      implicitLocal,
       defaultSource: values.defaultSource ?? startup.defaultSource,
       screenshotQuality: values.screenshotQuality ?? startup.screenshotQuality,
       timeoutMs: values.timeoutMs ?? startup.timeoutMs,
@@ -130,7 +144,7 @@ export async function openSettings(context: PluginContext, desktops: Desktops) {
       tone: result.ok ? "success" : "warning", text: result.text,
     });
     return {
-      kind: "group", id: `source.${name}`, label: `${name} (${source.type === "local" ? "Local X11" : source.type.toUpperCase()})`,
+      kind: "group", id: `source.${name}`, label: `${name} (${source.type === "local" ? "Local desktop" : source.type.toUpperCase()})`,
       items,
     };
   }
@@ -161,12 +175,13 @@ export async function openSettings(context: PluginContext, desktops: Desktops) {
         if (Object.hasOwn(patch, `resolution.${name}`) || Object.hasOwn(patch, `enabled.${name}`)) checks.delete(name);
       }
       await desktops.disconnectDisabled(configNow);
-      const before = Object.keys(previous.sources).length > 0;
-      const after = Object.keys(configNow.sources).length > 0;
-      const tools = ["start", "look", "interact", "stop"];
+      const before = new Set(toolNames(previous));
+      const after = new Set(toolNames(configNow));
+      const added = [...after.keys()].filter(name => !before.has(name));
+      const removed = [...before.keys()].filter(name => !after.has(name));
       await context.emit("tools@1", "ToolsChanged", {
-        provider: context.name, reason: before === after ? "updated" : after ? "added" : "removed",
-        added: !before && after ? tools : [], removed: before && !after ? tools : [],
+        provider: context.name, reason: added.length ? "added" : removed.length ? "removed" : "updated",
+        added, removed,
       }, undefined, { editableFields: [] }).catch(() => {});
     },
   });
@@ -174,7 +189,7 @@ export async function openSettings(context: PluginContext, desktops: Desktops) {
 }
 
 export async function passwordFor(context: PluginContext, source: Source): Promise<string | undefined> {
-  if (source.type === "local") return;
+  if (source.type === "local" || source.type === "virtual-desktop") return;
   let password: unknown;
   if (source.passwordSecret) {
     const providers = context.scopes.providers("secret@1");
