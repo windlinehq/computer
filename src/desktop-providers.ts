@@ -2,7 +2,7 @@ import { privateDisplay } from "./display.js";
 import type { Desktop, FixedSource, Source } from "./types.js";
 import { openX11 } from "./x11.js";
 
-export type Connect = (source: FixedSource, signal: AbortSignal) => Promise<Desktop>;
+export type Connect = (source: FixedSource, signal: AbortSignal, provider: string) => Promise<Desktop>;
 
 export interface DesktopInstance {
   id: string;
@@ -22,7 +22,7 @@ export function canCreate(source: Source): source is Exclude<Source, FixedSource
 // Provider names scope IDs. Each attachment owns its driver connection.
 export function desktopProvider(name: string, source: Source, connect: Connect): DesktopProvider {
   if (!canCreate(source)) {
-    return { fixed: { id: name, attach: signal => connect(source, signal) } };
+    return { fixed: { id: name, attach: signal => connect(source, signal, name) } };
   }
   return {
     async create(id, signal) {

@@ -2,15 +2,16 @@
   "name": "windline-computer",
   "shortname": "computer",
   "entry": "src/index.ts",
-  "provides": ["tools@1", "settings@1"],
+  "provides": ["tools@1"],
   "want": ["secret@1"],
   "permissions": [
     "secret.plugin.windline-computer.read",
+    "secret.plugin.windline-computer.list",
     "secret.plugin.windline-computer.write",
     "secret.plugin.windline-computer.delete",
-    "settings.providers.windline-computer.read",
-    "settings.providers.windline-computer.write",
-    "settings.providers.windline-computer.action.*"
+    "config.plugins.windline-computer.read",
+    "config.plugins.windline-computer.write",
+    "config.plugins.windline-computer.action.*"
   ],
   "config": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -86,17 +87,64 @@
       }
     },
     "allOf": [
-      { "not": { "required": ["sources", "providers"] } },
-      { "not": { "required": ["defaultProvider", "defaultSource"] } }
+      { "not": { "required": ["sources", "providers"] } }
     ],
     "properties": {
       "providers": { "$ref": "#/$defs/providers" },
       "sources": { "$ref": "#/$defs/providers" },
-      "defaultProvider": { "$ref": "#/$defs/name" },
-      "screenshotQuality": { "type": "integer", "minimum": 1, "maximum": 100 },
+      "defaultProvider": {
+        "title": "Default provider",
+        "description": "Provider used when starting a desktop without an explicit provider.",
+        "type": "string",
+        "$ref": "#/$defs/name",
+        "x-windline": { "editable": true, "live": true, "group": "General", "control": "select", "options": "enabledProviders" }
+      },
+      "disabledProviders": {
+        "title": "Disabled providers",
+        "description": "Providers hidden from computer tools. An empty list leaves every configured provider enabled.",
+        "type": "array",
+        "items": { "$ref": "#/$defs/name" },
+        "uniqueItems": true,
+        "default": [],
+        "x-windline": { "editable": true, "live": true, "group": "Providers", "control": "multiselect", "options": "providers" }
+      },
+      "rdpResolutions": {
+        "title": "RDP resolutions",
+        "description": "Optional width and height overrides, applied to new RDP connections.",
+        "type": "object",
+        "maxProperties": 32,
+        "propertyNames": { "$ref": "#/$defs/name" },
+        "additionalProperties": {
+          "type": "object",
+          "properties": {
+            "width": { "type": "integer", "minimum": 640, "maximum": 4096 },
+            "height": { "type": "integer", "minimum": 480, "maximum": 2160 }
+          },
+          "required": ["width", "height"],
+          "additionalProperties": false
+        },
+        "default": {},
+        "x-windline": { "editable": true, "live": true, "group": "Providers", "control": "json", "unit": "px" }
+      },
+      "screenshotQuality": {
+        "title": "Screenshot quality",
+        "description": "100 keeps lossless PNG. Lower values send JPEG at the same dimensions.",
+        "type": "integer", "minimum": 1, "maximum": 100, "default": 100,
+        "x-windline": { "editable": true, "live": true, "group": "General" }
+      },
       "defaultSource": { "$ref": "#/$defs/name" },
-      "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 300000 },
-      "idleTimeoutMs": { "type": "integer", "minimum": 1000, "maximum": 86400000 }
+      "timeoutMs": {
+        "title": "Tool timeout",
+        "description": "Maximum time for each computer tool call.",
+        "type": "integer", "minimum": 1000, "maximum": 300000, "default": 60000,
+        "x-windline": { "editable": true, "live": true, "group": "General", "control": "duration", "unit": "ms" }
+      },
+      "idleTimeoutMs": {
+        "title": "Disconnect after inactivity",
+        "description": "Disconnect a session after this much idle time.",
+        "type": "integer", "minimum": 1000, "maximum": 86400000, "default": 600000,
+        "x-windline": { "editable": true, "live": true, "group": "General", "control": "duration", "unit": "ms" }
+      }
     },
     "additionalProperties": false
   }

@@ -1,50 +1,123 @@
-import type { PluginContext } from "@windline/sdk";
+import { createHash } from "node:crypto";
+import type { PluginContext, SecretMetadata } from "@windline/sdk";
+import type { Source } from "./types.js";
 
-export type SecretLink = { provider: string; id: string };
-
-export function isLink(value: unknown): value is SecretLink {
-  const ref = value as SecretLink | undefined;
-  return typeof ref?.provider === "string" && !!ref.provider && typeof ref.id === "string" && !!ref.id;
+export interface ManagedCredential {
+  provider: string;
+  metadata: SecretMetadata;
 }
 
-// Pin managed credentials to their original provider, even if discovery changes.
-export function destination(ctx: PluginContext, previous?: SecretLink, required = false) {
-  const names = ctx.scopes?.providers("secret@1") ?? [];
-  if (previous && names.includes(previous.provider)) return previous.provider;
-  if (!previous) {
-    if (names.includes("windline-localsecret")) return "windline-localsecret";
-    if (names.length === 1) return names[0];
-    if (!names.length && !required) return undefined;
+export interface ManagedCredentialValue extends ManagedCredential {
+  value: unknown;
+}
+
+export function credentialBinding(source: Source) {
+  if (source.type !== "rdp" && source.type !== "vnc") throw new Error("A managed password is unavailable for this provider.");
+  return createHash("sha256").update(JSON.stringify([
+    source.type, source.host, source.port, source.username, source.type === "rdp" && source.domain,
+  ])).digest("hex");
+}
+
+export function credentialName(providerName: string) {
+  const suffix = createHash("sha256").update(providerName).digest("hex").slice(0, 32);
+  return `windline-computer-password-${suffix}`;
+}
+
+function metadata(value: unknown): value is SecretMetadata {
+  if (!value || typeof value !== "object") return false;
+  const item = value as Partial<SecretMetadata>;
+  return typeof item.id === "string" && typeof item.name === "string" && typeof item.provider === "string";
+}
+
+function isNotFound(error: unknown) {
+  return !!error && typeof error === "object" && (error as { code?: unknown }).code === "SECRET_NOT_FOUND";
+}
+
+export async function findCredentialMetadata(context: PluginContext, name: string): Promise<ManagedCredential | undefined> {
+  const providers = context.scopes.providers("secret@1");
+  const matches: ManagedCredential[] = [];
+  for (const provider of providers) {
+    let result: unknown;
+    try {
+      result = await context.scopes.call("secret@1", provider, "getMetadata", { name });
+    } catch {
+      throw new Error("Could not check saved desktop credentials.");
+    }
+    if (result !== null && result !== undefined) {
+      if (!metadata(result)) throw new Error("Could not check saved desktop credentials.");
+      matches.push({ provider, metadata: result });
+    }
   }
-  throw new Error("No unambiguous secret provider is available.");
+  if (matches.length > 1) throw new Error("More than one saved desktop credential exists.");
+  return matches[0];
 }
 
-export async function readSecretValue(ctx: PluginContext, ref: SecretLink): Promise<string> {
-  try {
-    const result = await ctx.scopes.call("secret@1", destination(ctx, ref)!, "get", { id: ref.id }) as { value: unknown };
-    if (typeof result.value === "string" && result.value) return result.value;
-  } catch { /* Provider errors may contain sensitive details. */ }
-  throw new Error("Could not read the saved credential.");
+/** Read a named plugin-scoped credential without requiring metadata/list access. */
+export async function readNamedCredential(context: PluginContext, name: string): Promise<ManagedCredentialValue | undefined> {
+  const providers = context.scopes.providers("secret@1");
+  const matches: ManagedCredentialValue[] = [];
+  for (const provider of providers) {
+    let result: unknown;
+    try {
+      result = await context.scopes.call("secret@1", provider, "get", { name });
+    } catch (error) {
+      if (isNotFound(error)) continue;
+      throw new Error("Could not read saved desktop credentials.");
+    }
+    if (!result || typeof result !== "object") throw new Error("Could not read saved desktop credentials.");
+    const item = result as { metadata?: unknown; value?: unknown };
+    if (!metadata(item.metadata) || item.value === undefined) throw new Error("Could not read saved desktop credentials.");
+    matches.push({ provider, metadata: item.metadata, value: item.value });
+  }
+  if (matches.length > 1) throw new Error("More than one saved desktop credential exists.");
+  return matches[0];
 }
 
-export async function removeSecret(ctx: PluginContext, ref: SecretLink) {
+export async function saveCredential(
+  context: PluginContext,
+  provider: string,
+  name: string,
+  value: string,
+  binding: string,
+) {
   try {
-    await ctx.scopes.call("secret@1", destination(ctx, ref)!, "delete", { id: ref.id });
-  } catch { throw new Error("Could not remove the saved credential."); }
-}
-
-// Stage and verify a fresh value before atomically replacing the local record.
-export async function stageSecret(ctx: PluginContext, provider: string, label: string, value: string) {
-  let ref: SecretLink | undefined;
-  try {
-    const name = label + "-" + crypto.randomUUID();
-    const result = await ctx.scopes.call("secret@1", provider, "put", { name, value, ifNotExists: true }) as { id: string };
-    if (!result?.id || typeof result.id !== "string") throw new Error();
-    ref = { provider, id: result.id };
-    if (await readSecretValue(ctx, ref) !== value) throw new Error();
-    return ref;
+    const result = await context.scopes.call("secret@1", provider, "put", {
+      name,
+      value,
+      description: "Windline Computer remote desktop password",
+      labels: { windlineBinding: binding },
+    });
+    if (!metadata(result)) throw new Error();
+    return result;
   } catch {
-    if (ref) await removeSecret(ctx, ref).catch(() => {});
-    throw new Error("Could not verify the new credential. Check secret provider access.");
+    throw new Error("Could not save the desktop password. Check secret provider access.");
+  }
+}
+
+export async function readCredential(context: PluginContext, provider: string, id: string) {
+  try {
+    const result = await context.scopes.call("secret@1", provider, "get", { id }) as { value?: unknown };
+    return result?.value;
+  } catch {
+    throw new Error("Could not read the saved desktop password.");
+  }
+}
+
+export async function removeCredential(context: PluginContext, provider: string, id: string) {
+  try {
+    await context.scopes.call("secret@1", provider, "delete", { id });
+  } catch {
+    throw new Error("Could not remove the saved desktop password.");
+  }
+}
+
+export async function removeNamedCredential(context: PluginContext, name: string) {
+  for (const provider of context.scopes.providers("secret@1")) {
+    try {
+      await context.scopes.call("secret@1", provider, "delete", { name });
+    } catch (error) {
+      if (isNotFound(error)) continue;
+      throw new Error("Could not remove the saved desktop password.");
+    }
   }
 }

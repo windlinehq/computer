@@ -118,6 +118,20 @@ passwordSecret = "secret:blocked:test-client"
           expect(saved).not.toContain("fixture");
           expect(saved).not.toContain("image/png");
         }
+
+        const configToken = core.getRootCliToken();
+        const description = await context.config.describe(configToken, "windline-computer");
+        expect(description.schema.properties).toHaveProperty("disabledProviders");
+        expect(description.schema.properties).not.toHaveProperty("providers");
+        expect(description.actions?.map(action => action.id)).toContain("test-testvnc");
+        const publicConfig = JSON.stringify(description);
+        expect(publicConfig).not.toContain("127.0.0.1");
+        expect(publicConfig).not.toContain("secret:fixture:test-client");
+        expect(publicConfig).not.toContain(password);
+        const patched = await context.config.patch(
+          configToken, "windline-computer", description.revision, { screenshotQuality: 55 },
+        );
+        expect(patched.values.screenshotQuality).toBe(55);
       } finally {
         await core.stop();
         expect(core.unloadErrors).toEqual([]);

@@ -32,7 +32,7 @@ On macOS, give the process Screen Recording and Accessibility access. Install `p
 
 ## Desktop providers
 
-The `providers` map in `config.toml` replaces the implicit provider. Each key names a provider. Multiple providers can use the same type with different settings. The default is `local` if configured, otherwise the alphabetically first name. An explicit `defaultProvider` must exist. The legacy `sources` and `defaultSource` keys and `local-desktop`, `vnc-desktop` and `rdp-desktop` type names remain valid. Use one spelling per setting.
+The `providers` map in `config.toml` replaces the implicit provider. Each key names a provider. Multiple providers can use the same type with different settings. The default is `local` if configured, otherwise the alphabetically first name. An explicit `defaultProvider` must exist. The legacy `sources` and `defaultSource` keys and `local-desktop`, `vnc-desktop` and `rdp-desktop` type names remain valid. Use `providers` and `defaultProvider` in new config.
 
 ```toml
 [windline-computer]
@@ -40,6 +40,7 @@ defaultProvider = "local"
 timeoutMs = 60000
 idleTimeoutMs = 600000
 screenshotQuality = 100
+disabledProviders = []
 
 [windline-computer.providers.local]
 type = "local"
@@ -65,6 +66,10 @@ username = "operator"
 passwordSecret = "secret:desktop:vault"
 width = 1280
 height = 800
+
+[windline-computer.rdpResolutions.windows]
+width = 1920
+height = 1080
 ```
 
 Supply either `passwordEnv` (the name of an environment variable) or `passwordSecret` (a Windline secret ID or `secret:<id>:<provider>`). An unqualified ID requires exactly one `secret@1` provider. The plugin reads the password when connecting. Inline passwords, model-supplied destinations and model-supplied credentials are rejected.
@@ -75,23 +80,27 @@ Supply either `passwordEnv` (the name of an environment variable) or `passwordSe
 
 ## Windline secret storage
 
-When a `secret@1` provider is available, the VNC and RDP Settings groups offer a write-only password override for sources without an explicit `passwordSecret`. This uses `windline-localsecret` or the sole active provider. Only the reference and a fingerprint of the destination and account are saved. Changing the host, port, protocol or account prevents reuse. Clear the field to restore the configured fallback. Existing sessions keep their credentials until reconnect. Computer has no legacy password file to migrate and never imports environment variables.
+For VNC and RDP sources without an explicit `passwordSecret`, the `windline-computer` config view offers a write-only password action. The password is stored by `secret@1`, and the secret metadata records a fingerprint of the destination and account. Changing the host, port, protocol or account prevents reuse. Clear the saved password action to restore the configured environment variable or unauthenticated fallback. Existing sessions keep their credentials until reconnect. Passwords never go in `config.toml` or Computer's own plugin data.
 
-Grant the Core user attached to `plugin:windline-computer` the three permissions below. Set `user` to that user ID. If this principal has no user yet, create a dedicated one and attach it first.
+Grant the Core user attached to `plugin:windline-computer` the permissions below. Set `user` to that user ID. If this principal has no user yet, create a dedicated one and attach it first.
 
 ```sh
-windline permission grant "$user" secret.plugin.windline-computer.read secret.plugin.windline-computer.write secret.plugin.windline-computer.delete
+windline permission grant "$user" secret.plugin.windline-computer.read secret.plugin.windline-computer.list secret.plugin.windline-computer.write secret.plugin.windline-computer.delete
 ```
 
-## Settings
+## Configuration
 
-Use `settings@1` to choose a default desktop, set timeouts and adjust screenshot quality. These changes apply on the next call. Saved overrides persist in plugin data. Add and remove sources or change addresses, accounts and credential references in startup config.
+Use the Windline config client for `windline-computer` to choose a default provider, set timeouts and adjust screenshot quality. `config.toml` is the only configuration store. Providers, addresses, accounts, environment variable names and configured secret references stay in operator config and are not exposed as editable values.
 
-- **Enable provider** controls availability immediately. Disabling a provider disconnects its sessions and destroys its virtual desktops. When the default is disabled, `start` requires an explicit source. Disabling every desktop hides the computer tools.
-- **RDP resolution** accepts widths from 640 to 4096 and heights from 480 to 2160 pixels. Save the change, then stop and restart the session to apply it.
-- **Test connection** asks for confirmation, opens the saved connection, then closes it without taking a screenshot or sending input. It skips busy sources and respects the tool timeout. A remote login can interrupt a session outside Windline. For RDP, success means FreeRDP opened a window. Windows sign-in may still be pending.
+- **Disabled providers** controls availability immediately. Disabling a provider disconnects its sessions and destroys its virtual desktops. When the default is disabled, `start` requires an explicit provider. Disabling every desktop hides the computer tools.
+- **RDP resolutions** accepts widths from 640 to 4096 and heights from 480 to 2160 pixels, keyed by provider name. Changes apply to new connections. Stop and restart a session to resize it.
+- **Test connection** asks for confirmation, opens the configured connection, then closes it without taking a screenshot or sending input. It skips busy sources and respects the tool timeout. A remote login can interrupt a session outside Windline. For RDP, success means FreeRDP opened a window. Windows sign-in may still be pending.
 
-Settings access uses `settings.providers.windline-computer.read` and `settings.providers.windline-computer.write`. Connection tests require read access and the source's action permission. For example, grant `settings.providers.windline-computer.action.test-lab` to allow testing `lab`. Use `settings.providers.windline-computer.action.*` to allow tests for all configured sources.
+Config reads and edits require `config.plugins.windline-computer.read` and `config.plugins.windline-computer.write`. Actions need their own permission. For example, grant `config.plugins.windline-computer.action.test-lab` to allow testing `lab`; password actions use `save-password-lab` and `clear-password-lab`. Use `config.plugins.windline-computer.action.*` to allow all advertised actions.
+
+```sh
+windline permission grant "$user" config.plugins.windline-computer.read config.plugins.windline-computer.write config.plugins.windline-computer.action.*
+```
 
 ## Using the tools
 
