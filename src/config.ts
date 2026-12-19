@@ -321,4 +321,3 @@ export async function passwordFor(context: PluginContext, source: Source, source
     return password;
   }
 }
-
