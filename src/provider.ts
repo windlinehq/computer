@@ -55,7 +55,7 @@ export function tools(context: PluginContext, current: () => Config, desktops: D
       return invalid(`Invalid input for ${name}. Check its schema.`);
     if (records.has(callId)) return invalid("Call ID already used.");
 
-    const owner = JSON.stringify([caller, ownerUserId, sessionId, projectId, workspaceDir]);
+    const owner = JSON.stringify([caller, ownerUserId, sessionId]);
     const controller = new AbortController();
     const signal = request.signal ? AbortSignal.any([controller.signal, request.signal]) : controller.signal;
     const done = Promise.withResolvers<void>();

@@ -95,7 +95,7 @@ Settings access uses `settings.providers.windline-computer.read` and `settings.p
 
 Move before clicking or scrolling. A VNC session starts with its pointer coordinates at (0, 0). The timeout covers the entire call, including waits. A caller can request a shorter timeout. An input failure or cancellation can leave earlier events applied. The plugin disconnects on backend errors and interrupted operations. Start and look again before deciding what to retry.
 
-Each active connection belongs to its calling plugin, owner, session, project and workspace. Other sessions cannot use that source until it disconnects. Concurrent calls on one session return a busy error. These limits are per plugin instance and source name. Other clients, processes or aliases for the same desktop can still interfere. Idle sessions disconnect after ten minutes by default. Unloading the plugin closes all connections. Run history keeps the last 256 completed calls in memory, omits image data and records only an event count for interaction input. Reused call IDs are rejected while retained.
+Each active connection belongs to its calling plugin, owner and session, including after a project move. Other sessions cannot use that source until it disconnects. Concurrent calls on one session return a busy error. These limits are per plugin instance and source name. Other clients, processes or aliases for the same desktop can still interfere. Idle sessions disconnect after ten minutes by default. Unloading the plugin closes all connections. Run history keeps the last 256 completed calls in memory, omits image data and records only an event count for interaction input. Reused call IDs are rejected while retained.
 
 ## Development
 

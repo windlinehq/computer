@@ -187,3 +187,12 @@ test("unload cancels and drains a pending connection test", async () => {
   expect(aborted).toBe(true);
   expect(await pending).toEqual({ ok: false, text: "Connection test failed." });
 });
+
+test("the same session keeps its desktop across project moves", async () => {
+  await using f = fixture();
+  const session = { sessionId: "s", ownerUserId: "owner" };
+  await f.invoke("start", {}, { ...session, projectId: "a", workspaceDir: "/a" });
+  const moved = { ...session, projectId: "b", workspaceDir: "/b" };
+  expect((await f.invoke("look", {}, moved)).isError).not.toBe(true);
+  expect((await f.invoke("look", {}, { ...moved, sessionId: "other" })).isError).toBe(true);
+});
