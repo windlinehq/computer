@@ -1,3 +1,4 @@
+import { vault } from "./vault.js";
 import { expect, test } from "bun:test";
 import { mkdtempDisposable, readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -207,4 +208,34 @@ test("implicit local honors legacy local calls and disabled settings", async () 
   const restored = await openSettings(context, desktops);
   expect(restored.current().sources).toEqual({});
   restored.dispose();
+});
+
+test("password overrides use secrets and cannot follow a renamed host", async () => {
+  await using dir = await mkdtempDisposable(join(import.meta.dir, ".settings-"));
+  const ctx = fixture(dir.path);
+  const store = vault();
+  Object.assign(ctx, { scopes: store.scopes });
+  const desktops = new Desktops(async () => { throw new Error("Unexpected connection"); });
+  const settings = await openSettings(ctx, desktops);
+  const caller = { caller: "plugin:test" };
+  const proof = { delegation: "proof" };
+  const opened = await settings.scope.open(caller, proof);
+  if (!opened.ok) throw new Error(opened.code);
+  const { sessionId, revision } = opened.snapshot;
+  const value = " password-fixture ";
+  const result = await settings.scope.change(caller, {
+    ...proof, sessionId, revision, inputId: "password.remote", mode: "live", op: "set", value,
+  });
+  expect(result.ok).toBeTrue();
+  expect(JSON.stringify(result)).not.toContain(value);
+  expect(await passwordFor(ctx, settings.current().sources.remote)).toBe(value);
+  settings.dispose();
+  expect(await readFile(join(dir.path, "settings.json"), "utf8")).not.toContain(value);
+  const next = await openSettings(ctx, desktops);
+  expect(await passwordFor(ctx, next.current().sources.remote)).toBe(value);
+  next.dispose();
+  Object.assign(ctx, { config: { sources: { remote: { type: "rdp", host: "other", username: "PRIVATE_USER", passwordEnv: "PRIVATE_ENV" } } } });
+  const changed = await openSettings(ctx, desktops);
+  expect(changed.current().sources.remote).not.toHaveProperty("passwordSecret");
+  changed.dispose();
 });

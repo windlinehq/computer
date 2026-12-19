@@ -73,6 +73,16 @@ Supply either `passwordEnv` (the name of an environment variable) or `passwordSe
 - **Direct VNC** connects over TCP on port 5900 by default. With a username and password it uses VeNCrypt Plain. For classic VNC authentication, omit the username. Classic VNC uses only the first eight password bytes. Omit both credentials only if the server explicitly allows unauthenticated access. Use a trusted tunnel or isolated network. **This client does not encrypt VNC traffic.** VeNCrypt Plain sends the password in cleartext. TLS-only servers require a compatible gateway. The client requests raw true-color frames up to 16,777,216 pixels. Large screens need more bandwidth.
 - **RDP** uses FreeRDP on an isolated Xvfb display. Install `xfreerdp3` or `xfreerdp`, `Xvfb`, `xdotool` and `scrot`. Provide a username and a password reference. The optional `domain` selects a Windows domain. Defaults are port 3389 and 1280 by 800 pixels. Use a server certificate trusted by the system. The client passes passwords through standard input and disables clipboard sharing. Startup waits up to 20 seconds for a visible window.
 
+## Windline secret storage
+
+When a `secret@1` provider is available, the VNC and RDP Settings groups offer a write-only password override for sources without an explicit `passwordSecret`. This uses `windline-localsecret` or the sole active provider. Only the reference and a fingerprint of the destination and account are saved. Changing the host, port, protocol or account prevents reuse. Clear the field to restore the configured fallback. Existing sessions keep their credentials until reconnect. Computer has no legacy password file to migrate and never imports environment variables.
+
+Grant the Core user attached to `plugin:windline-computer` the three permissions below. Set `user` to that user ID. If this principal has no user yet, create a dedicated one and attach it first.
+
+```sh
+windline permission grant "$user" secret.plugin.windline-computer.read secret.plugin.windline-computer.write secret.plugin.windline-computer.delete
+```
+
 ## Settings
 
 Use `settings@1` to choose a default desktop, set timeouts and adjust screenshot quality. These changes apply on the next call. Saved overrides persist in plugin data. Add and remove sources or change addresses, accounts and credential references in startup config.

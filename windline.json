@@ -5,6 +5,9 @@
   "provides": ["tools@1", "settings@1"],
   "want": ["secret@1"],
   "permissions": [
+    "secret.plugin.windline-computer.read",
+    "secret.plugin.windline-computer.write",
+    "secret.plugin.windline-computer.delete",
     "settings.providers.windline-computer.read",
     "settings.providers.windline-computer.write",
     "settings.providers.windline-computer.action.*"

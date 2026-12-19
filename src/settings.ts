@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { destination, isLink, removeSecret, stageSecret, type SecretLink } from "./secrets.js";
 import { createSettingsProvider, validateSettingValue, type PluginContext, type SettingInput, type SettingsItem, type SettingsPatch } from "@windline/sdk";
 import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -6,6 +8,7 @@ import type { Desktops } from "./desktops.js";
 import type { Config, Source } from "./types.js";
 
 type Overrides = Partial<Omit<Config, "sources">> & {
+  [key: `credential.${string}`]: (SecretLink & { binding: string }) | undefined;
   [key: `enabled.${string}`]: boolean | undefined;
   [key: `resolution.${string}`]: { width: number; height: number } | undefined;
 };
@@ -53,6 +56,8 @@ export async function openSettings(context: PluginContext, desktops: Desktops) {
       default: startup[id], minMs: 1000, maxMs: limits[id],
     })),
   ];
+  // A saved password must never follow a provider name to a new destination.
+  const bindings = new Map<string, string>();
   const sourceInputs = new Map<string, SettingInput[]>();
   for (const name of names) {
     const source = sources[name];
@@ -60,6 +65,15 @@ export async function openSettings(context: PluginContext, desktops: Desktops) {
       ...live, id: `enabled.${name}`, label: "Enable provider", type: "boolean", default: true,
       description: "Turning this off disconnects sessions and destroys virtual desktops on this provider.",
     }];
+    if ((source.type === "rdp" || source.type === "vnc") && !source.passwordSecret) {
+      bindings.set(name, createHash("sha256").update(JSON.stringify([
+        source.type, source.host, source.port, source.username, source.type === "rdp" && source.domain,
+      ])).digest("hex"));
+      controls.push({
+        ...live, id: `password.${name}`, label: "Password", type: "secret", isSet: false,
+        description: "Save in Windline secrets for future connections. Clear to restore the configured source.",
+      });
+    }
     if (source.type === "rdp") {
       controls.push({
         kind: "input", mode: "configured", id: `resolution.${name}`, type: "object", label: "RDP resolution",
@@ -77,7 +91,15 @@ export async function openSettings(context: PluginContext, desktops: Desktops) {
   const fields = new Map([...inputs, ...Array.from(sourceInputs.values()).flat()].map(input => [input.id, input]));
   function validate(patch: SettingsPatch) {
     return Object.entries(patch).flatMap(([inputId, value]) => {
+      if (inputId.startsWith("credential.")) {
+        return isLink(value) && typeof (value as { binding?: unknown }).binding === "string"
+          ? [] : [{ inputId, message: "Invalid saved credential reference." }];
+      }
       const spec = fields.get(inputId);
+      if (spec?.type === "secret") {
+        return value === undefined || (typeof value === "string" && value && !/[\r\n\0]/.test(value))
+          ? [] : [{ inputId, message: "Enter a single-line password." }];
+      }
       return !spec || (value !== undefined && validateSettingValue(spec, value))
         ? [{ inputId, message: "Invalid computer setting." }] : [];
     });
@@ -96,7 +118,7 @@ export async function openSettings(context: PluginContext, desktops: Desktops) {
       if (!fields.has(id) && /^(enabled|resolution)\./.test(id)) delete values[id];
     }
     if (implicitLocal && values.defaultSource === "local-desktop") values.defaultSource = "local";
-    if (validate(values).length) throw new Error("Invalid saved computer settings. Check settings.json against the configured sources.");
+    if (Object.keys(values).some(id => id.startsWith("password.")) || validate(values).length) throw new Error("Invalid saved computer settings. Check settings.json against the configured sources.");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
@@ -105,7 +127,11 @@ export async function openSettings(context: PluginContext, desktops: Desktops) {
     const enabled: Config["sources"] = {};
     for (const name of names) {
       if (values[`enabled.${name}`] === false) continue;
-      const source = sources[name];
+      let source = sources[name];
+      const ref = values[`credential.${name}`];
+      if (ref && ref.binding === bindings.get(name) && (source.type === "rdp" || source.type === "vnc")) {
+        source = { ...source, passwordEnv: undefined, passwordSecret: `secret:${ref.id}:${ref.provider}` };
+      }
       const size = values[`resolution.${name}`];
       enabled[name] = source.type === "rdp" && size ? { ...source, width: size.width, height: size.height } : source;
     }
@@ -132,7 +158,10 @@ export async function openSettings(context: PluginContext, desktops: Desktops) {
   function sourceGroup(name: string): SettingsItem {
     const source = sources[name];
     const result = checks.get(name);
-    const items: SettingsItem[] = sourceInputs.get(name)!.map(withValue);
+    const ref = values[`credential.${name}`];
+    const items: SettingsItem[] = sourceInputs.get(name)!
+      .filter(input => input.type !== "secret" || ref || context.scopes?.providers("secret@1").length)
+      .map(input => input.type === "secret" ? { ...input, isSet: !!ref && ref.binding === bindings.get(name) } : withValue(input));
     items.push({
       kind: "action", id: `test-${name}`, label: "Test connection",
       description: "Use the saved settings to connect briefly without capturing the screen or sending input.",
@@ -159,20 +188,41 @@ export async function openSettings(context: PluginContext, desktops: Desktops) {
       checks.set(name, await desktops.testConnection(name, configNow));
     },
     async commit(patch) {
-      const next: Overrides = { ...values, ...patch };
+      const next = { ...values };
+      let old: SecretLink | undefined;
+      let staged: SecretLink | undefined;
+      for (const [id, value] of Object.entries(patch)) {
+        if (!id.startsWith("password.")) {
+          Object.assign(next, { [id]: value });
+          continue;
+        }
+        const name = id.slice("password.".length);
+        const binding = bindings.get(name);
+        if (!binding || Object.keys(patch).length !== 1) throw new Error("Invalid password change.");
+        old = values[`credential.${name}`];
+        const provider = destination(context, old, true)!;
+        if (typeof value === "string") {
+          staged = await stageSecret(context, provider, "desktop-" + name, value);
+          next[`credential.${name}`] = { ...staged, binding };
+        } else delete next[`credential.${name}`];
+      }
       for (const key of Object.keys(next) as (keyof Overrides)[]) if (next[key] === undefined) delete next[key];
       const temp = file + "." + crypto.randomUUID();
       try {
         await writeFile(temp, JSON.stringify(next), { flag: "wx", mode: 0o600 });
         await rename(temp, file);
+      } catch (error) {
+        if (staged) await removeSecret(context, staged).catch(() => {});
+        throw error;
       } finally {
         await unlink(temp).catch(() => {});
       }
       values = next;
+      if (old) await removeSecret(context, old).catch(() => context.log("Previous desktop credential needs manual cleanup."));
       const previous = configNow;
       configNow = effective();
       for (const name of names) {
-        if (Object.hasOwn(patch, `resolution.${name}`) || Object.hasOwn(patch, `enabled.${name}`)) checks.delete(name);
+        if (Object.hasOwn(patch, `password.${name}`) || Object.hasOwn(patch, `resolution.${name}`) || Object.hasOwn(patch, `enabled.${name}`)) checks.delete(name);
       }
       await desktops.disconnectDisabled(configNow);
       const before = new Set(toolNames(previous));
