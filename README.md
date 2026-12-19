@@ -23,6 +23,7 @@ Without configuration, `local` uses the Windline process's X display. A `sources
 defaultSource = "local"
 timeoutMs = 60000
 idleTimeoutMs = 600000
+screenshotQuality = 100
 
 [windline-computer.sources.local]
 type = "local"
@@ -51,12 +52,12 @@ Supply either `passwordEnv` (the name of an environment variable) or `passwordSe
 - **Direct VNC** connects over TCP on port 5900 by default. With a username and password it uses VeNCrypt Plain. For classic VNC authentication, omit the username. Classic VNC uses only the first eight password bytes. Omit both credentials only if the server explicitly allows unauthenticated access. Use a trusted tunnel or isolated network. **This client does not encrypt VNC traffic.** VeNCrypt Plain sends the password in cleartext. TLS-only servers require a compatible gateway. The client requests raw true-color frames up to 16,777,216 pixels. Large screens need more bandwidth.
 - **RDP** uses FreeRDP on an isolated Xvfb display. Install `xfreerdp3` or `xfreerdp`, `Xvfb`, `xdotool` and `scrot`. Provide a username and a password reference. The optional `domain` selects a Windows domain. Defaults are port 3389 and 1280 by 800 pixels. Use a server certificate trusted by the system. The client passes passwords through standard input and disables clipboard sharing. Startup waits up to 20 seconds for a visible window.
 
-The `settings@1` page lets you change the default source, tool timeout and idle disconnect interval. Saved overrides persist in plugin data. Changes apply on the next call and do not switch an existing connection. Edit source addresses and credential references in startup config. Settings permissions are `settings.providers.windline-computer.read` and `settings.providers.windline-computer.write`.
+The `settings@1` page lets you change the default source, tool timeout, idle disconnect interval and screenshot quality. Saved overrides persist in plugin data. Changes apply on the next call and do not switch an existing connection. Edit source addresses and credential references in startup config. Settings permissions are `settings.providers.windline-computer.read` and `settings.providers.windline-computer.write`.
 
 ## Using the tools
 
 1. Call `start` with `{}` or `{"source":"lab"}`. Starting the same source again reuses the session. Call `stop` before switching sources.
-2. Call `look` with `{}`. The response contains dimensions and an SDK image part with base64 PNG data and MIME type `image/png`. Coordinates are unscaled pixels from the upper left. For a 1280 by 800 screenshot, the last pixel is (1279, 799).
+2. Call `look` with `{}`. The response contains dimensions and an SDK image part with base64 image data. The default **Screenshot quality** of 100 keeps the original lossless PNG. Values from 1 to 99 use Bun.Image to encode JPEG at the chosen quality. Lower values reduce fine detail and usually reduce transfer size. The image part declares `image/png` or `image/jpeg` accordingly. Coordinates are unscaled pixels from the upper left. For a 1280 by 800 screenshot, the last pixel is (1279, 799).
 3. Call `interact` with up to 100 events. The plugin checks the whole batch against the schema, then sends each event in order.
 
 ```json

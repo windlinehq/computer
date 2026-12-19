@@ -8,6 +8,7 @@ export type Source = LocalSource | VncSource | RdpSource;
 export interface Config {
   sources: Record<string, Source>;
   defaultSource: string;
+  screenshotQuality: number;
   timeoutMs: number;
   idleTimeoutMs: number;
 }

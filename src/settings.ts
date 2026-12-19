@@ -15,6 +15,7 @@ export async function openSettings(context: PluginContext) {
   const startup: Config = {
     sources,
     defaultSource: config.defaultSource ?? (names.includes("local") ? "local" : names[0]),
+    screenshotQuality: config.screenshotQuality ?? 100,
     timeoutMs: config.timeoutMs ?? 60_000,
     idleTimeoutMs: config.idleTimeoutMs ?? 600_000,
   };
@@ -26,6 +27,9 @@ export async function openSettings(context: PluginContext) {
       if (inputId === "defaultSource") {
         if (value !== undefined && (typeof value !== "string" || !names.includes(value)))
           issues.push({ inputId, message: "Choose a configured source." });
+      } else if (inputId === "screenshotQuality") {
+        if (value !== undefined && (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 100))
+          issues.push({ inputId, message: "Enter a quality from 1 to 100." });
       } else if (inputId === "timeoutMs" || inputId === "idleTimeoutMs") {
         if (value !== undefined && (typeof value !== "number" || !Number.isInteger(value) || value < 1000 || value > limits[inputId]))
           issues.push({ inputId, message: `Enter a duration from 1000 to ${limits[inputId]} milliseconds.` });
@@ -53,6 +57,11 @@ export async function openSettings(context: PluginContext) {
         description: "Used by start when no source is specified. Existing connections stay on their original source.",
         options: names.map(value => ({ value, label: `${value} (${sources[value].type})` })),
         default: startup.defaultSource, ...override("defaultSource"),
+      },
+      {
+        ...live, id: "screenshotQuality", label: "Screenshot quality", type: "number",
+        description: "100 keeps lossless PNG. Lower values send JPEG at the same dimensions.",
+        min: 1, max: 100, step: 1, default: startup.screenshotQuality, ...override("screenshotQuality"),
       },
       ...(["timeoutMs", "idleTimeoutMs"] as const).map(id => ({
         ...live, id, type: "duration" as const, label: id === "timeoutMs" ? "Tool timeout" : "Disconnect after inactivity",

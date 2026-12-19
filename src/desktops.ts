@@ -68,9 +68,13 @@ export class Desktops {
       if (name === "look") {
         const { png, width, height } = await desktop.look(signal);
         signal.throwIfAborted();
+        const quality = config.screenshotQuality;
+        const jpeg = quality < 100;
+        const data = jpeg ? await new Bun.Image(png).jpeg({ quality }).toBase64() : Buffer.from(png).toString("base64");
+        signal.throwIfAborted();
         return { content: [
           { type: "text", text: `${session.source}: ${width} x ${height} pixels. Top left (0,0), bottom right (${width - 1},${height - 1}).` },
-          { type: "image", data: Buffer.from(png).toString("base64"), mimeType: "image/png" },
+          { type: "image", data, mimeType: jpeg ? "image/jpeg" : "image/png" },
         ] };
       }
       for (const event of input.events!) {

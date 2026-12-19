@@ -70,6 +70,7 @@
           "oneOf": [{ "$ref": "#/$defs/local" }, { "$ref": "#/$defs/vnc" }, { "$ref": "#/$defs/rdp" }]
         }
       },
+      "screenshotQuality": { "type": "integer", "minimum": 1, "maximum": 100 },
       "defaultSource": { "$ref": "#/$defs/name" },
       "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 300000 },
       "idleTimeoutMs": { "type": "integer", "minimum": 1000, "maximum": 86400000 }

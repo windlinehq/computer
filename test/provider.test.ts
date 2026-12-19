@@ -1,15 +1,16 @@
 import { expect, test } from "bun:test";
 import type { PluginContext, ToolInvocationRequest } from "@windline/sdk";
+import { PNG } from "pngjs";
 import { tools } from "../src/provider.js";
 import type { Config, InputEvent } from "../src/types.js";
 
 const caller = { caller: "plugin:test" };
 const other = { caller: "plugin:other" };
 
-function fixture() {
+function fixture(png: Uint8Array = new Uint8Array([255, 127])) {
   const config: Config = {
     sources: { local: { type: "local" }, other: { type: "vnc", host: "127.0.0.1" } },
-    defaultSource: "local", timeoutMs: 5000, idleTimeoutMs: 10000,
+    defaultSource: "local", screenshotQuality: 100, timeoutMs: 5000, idleTimeoutMs: 10000,
   };
   const context = {
     name: "windline-computer",
@@ -20,7 +21,7 @@ function fixture() {
   const provider = tools(context, () => config, async source => {
     log.push(source.type);
     return {
-      look: async () => ({ png: new Uint8Array([255, 127]), width: 20, height: 10 }),
+      look: async () => ({ png, width: 20, height: 10 }),
       async input(event) {
         if (event.type === "move" && event.x >= 20) throw new Error("private backend details");
         log.push(event);
@@ -134,4 +135,19 @@ test("a caller can interrupt a running batch without sending subsequent input", 
   expect(f.log).toEqual(["local", "closed"]);
   expect((await f.invoke("start", {}, { signal: controller.signal })).errorCode).toBe("TOOL_ABORTED");
   expect(f.log).toEqual(["local", "closed"]);
+});
+
+test("quality controls change encoding without changing input coordinates", async () => {
+  const png = PNG.sync.write(new PNG({ width: 20, height: 10 }));
+  await using f = fixture(png);
+  await f.invoke("start");
+  f.config.screenshotQuality = 75;
+  const result = await f.invoke("look");
+  const image = result.content.find(part => part.type === "image");
+  if (!image) throw new Error("Expected a JPEG screenshot.");
+  expect(image.mimeType).toBe("image/jpeg");
+  expect(await new Bun.Image(Buffer.from(image.data, "base64")).metadata())
+    .toMatchObject({ width: 20, height: 10, format: "jpeg" });
+  f.config.screenshotQuality = 100;
+  expect((await f.invoke("look")).content[1]).toEqual({ type: "image", mimeType: "image/png", data: png.toString("base64") });
 });
