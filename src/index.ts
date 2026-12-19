@@ -1,5 +1,6 @@
 import { SETTINGS_EDITABLE_FIELDS, SETTINGS_EVENT_SCHEMAS, TOOLS_EDITABLE_FIELDS } from "@windline/sdk";
 import type { PluginDefinition, SettingsScopeProvider, ToolsScopeProvider } from "@windline/sdk";
+import { Desktops } from "./desktops.js";
 import { tools } from "./provider.js";
 import { openSettings, passwordFor } from "./settings.js";
 import { openX11 } from "./x11.js";
@@ -27,8 +28,7 @@ export default {
   editableFields: { ...SETTINGS_EDITABLE_FIELDS, ...TOOLS_EDITABLE_FIELDS },
   eventSchemas: SETTINGS_EVENT_SCHEMAS,
   async init(context) {
-    const settings = await openSettings(context);
-    const provider = tools(context, settings.current, async (source, signal) => {
+    const desktops = new Desktops(async (source, signal) => {
       if (source.type === "local") return openX11(source, signal);
       // A secret provider may still be waiting when this call is cancelled.
       const stopped = Promise.withResolvers<never>();
@@ -42,7 +42,8 @@ export default {
         signal.removeEventListener("abort", abort);
       }
     });
-    state = { settings, tools: provider };
+    const settings = await openSettings(context, desktops);
+    state = { settings, tools: tools(context, settings.current, desktops) };
   },
   async unload() {
     const ready = state;

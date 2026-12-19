@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { PluginContext, ToolInvocationRequest } from "@windline/sdk";
 import { PNG } from "pngjs";
+import { Desktops } from "../src/desktops.js";
 import { tools } from "../src/provider.js";
 import type { Config, InputEvent } from "../src/types.js";
 
@@ -18,7 +19,7 @@ function fixture(png: Uint8Array = new Uint8Array([255, 127])) {
     tokens: { verifyDelegation: () => ({ userId: "owner" }) },
   } as unknown as PluginContext;
   const log: (string | InputEvent)[] = [];
-  const provider = tools(context, () => config, async source => {
+  const provider = tools(context, () => config, new Desktops(async source => {
     log.push(source.type);
     return {
       look: async () => ({ png, width: 20, height: 10 }),
@@ -28,7 +29,7 @@ function fixture(png: Uint8Array = new Uint8Array([255, 127])) {
       },
       async close() { log.push("closed"); },
     };
-  });
+  }));
   let id = 0;
   const invoke = (name: string, input: unknown = {}, request: Partial<ToolInvocationRequest> = {}) =>
     provider.scope.invokeTool(caller, { name, input, callId: String(++id), ...request });
@@ -150,4 +151,39 @@ test("quality controls change encoding without changing input coordinates", asyn
     .toMatchObject({ width: 20, height: 10, format: "jpeg" });
   f.config.screenshotQuality = 100;
   expect((await f.invoke("look")).content[1]).toEqual({ type: "image", mimeType: "image/png", data: png.toString("base64") });
+});
+
+test("disabling a busy source interrupts its batch and releases its connection", async () => {
+  const started = Promise.withResolvers<void>();
+  let closed = false;
+  const desktops = new Desktops(async () => ({
+    async look() { throw new Error(); },
+    async input() { started.resolve(); },
+    async close() { closed = true; },
+  }));
+  await using f = fixture();
+  const signal = new AbortController().signal;
+  await desktops.execute("owner", "start", {}, f.config, signal);
+  const batch = desktops.execute("owner", "interact", {
+    events: [{ type: "click" }, { type: "wait", ms: 30000 }],
+  }, f.config, signal);
+  await started.promise;
+  await desktops.disconnectDisabled({ ...f.config, sources: {} });
+  await expect(batch).rejects.toThrow();
+  expect(closed).toBe(true);
+  await desktops.close();
+});
+
+test("unload cancels and drains a pending connection test", async () => {
+  await using f = fixture();
+  let aborted = false;
+  const desktops = new Desktops(async (_, signal) => {
+    await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+    aborted = true;
+    throw new Error("private connection details");
+  });
+  const pending = desktops.testConnection("local", f.config);
+  await desktops.close();
+  expect(aborted).toBe(true);
+  expect(await pending).toEqual({ ok: false, text: "Connection test failed." });
 });

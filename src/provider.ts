@@ -1,24 +1,27 @@
 import type { PluginContext, ToolInvocationRequest, ToolResult, ToolRunRecord, ToolsScopeProvider } from "@windline/sdk";
 import { catalog } from "./catalog.js";
-import { Desktops, failure, type Connect } from "./desktops.js";
+import { type Desktops, failure } from "./desktops.js";
 import type { Config } from "./types.js";
 
-export function tools(context: PluginContext, current: () => Config, connect: Connect) {
-  const desktops = new Desktops(connect);
+export function tools(context: PluginContext, current: () => Config, desktops: Desktops) {
   const records = new Map<string, ToolRunRecord>();
   const active = new Map<string, { controller: AbortController; done: Promise<void> }>();
   const finished: string[] = [];
   let closed = false;
-  let defaultSource = current().defaultSource;
-  let entries = catalog(current());
+  let entries: ReturnType<typeof catalog>;
+  let catalogKey: string;
+
+  function available(config: Config) {
+    const key = JSON.stringify([config.defaultSource, Object.keys(config.sources)]);
+    if (catalogKey !== key) {
+      entries = catalog(config);
+      catalogKey = key;
+    }
+    return entries;
+  }
 
   function specs() {
-    const config = current();
-    if (defaultSource !== config.defaultSource) {
-      defaultSource = config.defaultSource;
-      entries = catalog(config);
-    }
-    return structuredClone(Array.from(entries.values(), entry => entry.spec));
+    return structuredClone(Array.from(available(current()).values(), entry => entry.spec));
   }
 
   function allowed(caller: string, record: ToolRunRecord, action: "read" | "manage") {
@@ -30,7 +33,8 @@ export function tools(context: PluginContext, current: () => Config, connect: Co
     const invalid = (text: string) => failure("TOOL_INVALID_INPUT", text);
     if (!request || typeof request.callId !== "string" || !request.callId) return invalid("Missing call ID.");
     const { name, callId, timeoutMs, sessionId, projectId, workspaceDir, runId } = request;
-    const entry = entries.get(name);
+    const config = current();
+    const entry = available(config).get(name);
     if (!entry) return failure("TOOL_NOT_FOUND", "Unknown computer tool.");
     let ownerUserId = request.ownerUserId;
     if (request.delegation !== undefined) {
@@ -52,7 +56,6 @@ export function tools(context: PluginContext, current: () => Config, connect: Co
     if (records.has(callId)) return invalid("Call ID already used.");
 
     const owner = JSON.stringify([caller, ownerUserId, sessionId, projectId, workspaceDir]);
-    const config = current();
     const controller = new AbortController();
     const signal = request.signal ? AbortSignal.any([controller.signal, request.signal]) : controller.signal;
     const done = Promise.withResolvers<void>();

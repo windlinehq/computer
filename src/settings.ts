@@ -1,12 +1,16 @@
-import { createSettingsProvider, type PluginContext, type SettingsIssue, type SettingsPatch } from "@windline/sdk";
+import { createSettingsProvider, validateSettingValue, type PluginContext, type SettingInput, type SettingsItem, type SettingsPatch } from "@windline/sdk";
 import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { Desktops } from "./desktops.js";
 import type { Config, Source } from "./types.js";
 
-type Overrides = Partial<Omit<Config, "sources">>;
+type Overrides = Partial<Omit<Config, "sources">> & {
+  [key: `enabled.${string}`]: boolean | undefined;
+  [key: `resolution.${string}`]: { width: number; height: number } | undefined;
+};
 const limits = { timeoutMs: 300_000, idleTimeoutMs: 86_400_000 };
 
-export async function openSettings(context: PluginContext) {
+export async function openSettings(context: PluginContext, desktops: Desktops) {
   // Core validates the source map against windline.json. Keep destinations and
   // credential selectors together under the operator's control.
   const config = context.config as Partial<Config>;
@@ -21,56 +25,127 @@ export async function openSettings(context: PluginContext) {
   };
   if (!names.includes(startup.defaultSource)) throw new Error("Unknown computer defaultSource.");
 
-  function validate(patch: SettingsPatch): SettingsIssue[] {
-    const issues: SettingsIssue[] = [];
-    for (const [inputId, value] of Object.entries(patch)) {
-      if (inputId === "defaultSource") {
-        if (value !== undefined && (typeof value !== "string" || !names.includes(value)))
-          issues.push({ inputId, message: "Choose a configured source." });
-      } else if (inputId === "screenshotQuality") {
-        if (value !== undefined && (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 100))
-          issues.push({ inputId, message: "Enter a quality from 1 to 100." });
-      } else if (inputId === "timeoutMs" || inputId === "idleTimeoutMs") {
-        if (value !== undefined && (typeof value !== "number" || !Number.isInteger(value) || value < 1000 || value > limits[inputId]))
-          issues.push({ inputId, message: `Enter a duration from 1000 to ${limits[inputId]} milliseconds.` });
-      } else issues.push({ inputId, message: "Unknown setting." });
+  const live = { kind: "input", mode: "live" } as const;
+  const inputs: SettingInput[] = [
+    {
+      ...live, id: "defaultSource", label: "Default source", type: "select",
+      description: "When the default is disabled, start requires an explicit source.",
+      options: names.map(value => ({ value, label: `${value} (${sources[value].type})` })),
+      default: startup.defaultSource,
+    },
+    {
+      ...live, id: "screenshotQuality", label: "Screenshot quality", type: "number",
+      description: "100 keeps lossless PNG. Lower values send JPEG at the same dimensions.",
+      min: 1, max: 100, step: 1, default: startup.screenshotQuality,
+    },
+    ...(["timeoutMs", "idleTimeoutMs"] as const).map(id => ({
+      ...live, id, type: "duration" as const, label: id === "timeoutMs" ? "Tool timeout" : "Disconnect after inactivity",
+      default: startup[id], minMs: 1000, maxMs: limits[id],
+    })),
+  ];
+  const sourceInputs = new Map<string, SettingInput[]>();
+  for (const name of names) {
+    const source = sources[name];
+    const controls: SettingInput[] = [{
+      ...live, id: `enabled.${name}`, label: "Enable source", type: "boolean", default: true,
+      description: "Turning this off disconnects sessions using this desktop and stops new connections.",
+    }];
+    if (source.type === "rdp") {
+      controls.push({
+        kind: "input", mode: "configured", id: `resolution.${name}`, type: "object", label: "RDP resolution",
+        description: "Save to apply on the next connection. Stop and start an existing session to resize it.",
+        fields: [
+          { id: "width", label: "Width", type: "number", min: 640, max: 4096, step: 1, unit: "px", required: true },
+          { id: "height", label: "Height", type: "number", min: 480, max: 2160, step: 1, unit: "px", required: true },
+        ],
+        default: { width: source.width ?? 1280, height: source.height ?? 800 },
+      });
     }
-    return issues;
+    sourceInputs.set(name, controls);
+  }
+
+  const fields = new Map([...inputs, ...Array.from(sourceInputs.values()).flat()].map(input => [input.id, input]));
+  function validate(patch: SettingsPatch) {
+    return Object.entries(patch).flatMap(([inputId, value]) => {
+      const spec = fields.get(inputId);
+      return !spec || (value !== undefined && validateSettingValue(spec, value))
+        ? [{ inputId, message: "Invalid computer setting." }] : [];
+    });
   }
 
   const file = join(context.dataDir, "settings.json");
   let values: Overrides = {};
   try {
     values = JSON.parse(await readFile(file, "utf8"));
-    if (!values || typeof values !== "object" || Array.isArray(values) || validate(values).length)
-      throw new Error("Invalid saved computer settings. Check settings.json against the configured sources.");
+    if (!values || typeof values !== "object" || Array.isArray(values))
+      throw new Error("Invalid saved computer settings.");
+    // A source can be removed or change type between restarts.
+    for (const id of Object.keys(values) as (keyof Overrides)[]) {
+      if (!fields.has(id) && /^(enabled|resolution)\./.test(id)) delete values[id];
+    }
+    if (validate(values).length) throw new Error("Invalid saved computer settings. Check settings.json against the configured sources.");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  const live = { kind: "input", mode: "live" } as const;
-  const override = (key: keyof Overrides) => values[key] === undefined ? {} : { value: values[key] };
+
+  function effective(): Config {
+    const enabled: Config["sources"] = {};
+    for (const name of names) {
+      if (values[`enabled.${name}`] === false) continue;
+      const source = sources[name];
+      const size = values[`resolution.${name}`];
+      enabled[name] = source.type === "rdp" && size ? { ...source, width: size.width, height: size.height } : source;
+    }
+    return {
+      sources: enabled,
+      defaultSource: values.defaultSource ?? startup.defaultSource,
+      screenshotQuality: values.screenshotQuality ?? startup.screenshotQuality,
+      timeoutMs: values.timeoutMs ?? startup.timeoutMs,
+      idleTimeoutMs: values.idleTimeoutMs ?? startup.idleTimeoutMs,
+    };
+  }
+
+  let configNow = effective();
+  const checks = new Map<string, { ok: boolean; text: string }>();
+  function withValue(input: SettingInput): SettingInput {
+    if (input.id === "defaultSource" && input.type === "select") {
+      input = { ...input, options: input.options.map(option => Object.hasOwn(configNow.sources, option.value)
+        ? option : { ...option, disabled: true, disabledReason: "Enable this source first." }) };
+    }
+    const value = values[input.id as keyof Overrides];
+    return value === undefined || input.type === "secret" ? input : { ...input, value };
+  }
+  function sourceGroup(name: string): SettingsItem {
+    const source = sources[name];
+    const result = checks.get(name);
+    const items: SettingsItem[] = sourceInputs.get(name)!.map(withValue);
+    items.push({
+      kind: "action", id: `test-${name}`, label: "Test connection",
+      description: "Use the saved settings to connect briefly without capturing the screen or sending input.",
+      confirmation: { title: `Connect to ${name}?`, description: "A remote login may interrupt a desktop session outside Windline." },
+      ...(!Object.hasOwn(configNow.sources, name) ? { disabled: true, disabledReason: "Enable the source before testing it." } : {}),
+    });
+    if (result) items.push({
+      kind: "display", id: `status.${name}`, type: "status", label: "Last connection test",
+      tone: result.ok ? "success" : "warning", text: result.text,
+    });
+    return {
+      kind: "group", id: `source.${name}`, label: `${name} (${source.type === "local" ? "Local X11" : source.type.toUpperCase()})`,
+      items,
+    };
+  }
+
   const settings = createSettingsProvider(context, {
     title: "Windline Computer",
-    items: () => [
-      {
-        ...live, id: "defaultSource", label: "Default source", type: "select",
-        description: "Used by start when no source is specified. Existing connections stay on their original source.",
-        options: names.map(value => ({ value, label: `${value} (${sources[value].type})` })),
-        default: startup.defaultSource, ...override("defaultSource"),
-      },
-      {
-        ...live, id: "screenshotQuality", label: "Screenshot quality", type: "number",
-        description: "100 keeps lossless PNG. Lower values send JPEG at the same dimensions.",
-        min: 1, max: 100, step: 1, default: startup.screenshotQuality, ...override("screenshotQuality"),
-      },
-      ...(["timeoutMs", "idleTimeoutMs"] as const).map(id => ({
-        ...live, id, type: "duration" as const, label: id === "timeoutMs" ? "Tool timeout" : "Disconnect after inactivity",
-        default: startup[id], minMs: 1000, maxMs: limits[id], ...override(id),
-      })),
-    ],
+    items: () => [...inputs.map(withValue), ...names.map(sourceGroup)],
     validate,
+    async action(id) {
+      const name = names.find(name => id === `test-${name}`);
+      if (!name || !Object.hasOwn(configNow.sources, name)) throw new Error("Unknown or disabled computer source.");
+      checks.set(name, await desktops.testConnection(name, configNow));
+    },
     async commit(patch) {
-      const next = { ...values, ...patch };
+      const next: Overrides = { ...values, ...patch };
       for (const key of Object.keys(next) as (keyof Overrides)[]) if (next[key] === undefined) delete next[key];
       const temp = file + "." + crypto.randomUUID();
       try {
@@ -80,12 +155,22 @@ export async function openSettings(context: PluginContext) {
         await unlink(temp).catch(() => {});
       }
       values = next;
+      const previous = configNow;
+      configNow = effective();
+      for (const name of names) {
+        if (Object.hasOwn(patch, `resolution.${name}`) || Object.hasOwn(patch, `enabled.${name}`)) checks.delete(name);
+      }
+      await desktops.disconnectDisabled(configNow);
+      const before = Object.keys(previous.sources).length > 0;
+      const after = Object.keys(configNow.sources).length > 0;
+      const tools = ["start", "look", "interact", "stop"];
       await context.emit("tools@1", "ToolsChanged", {
-        provider: context.name, reason: "updated", added: [], removed: [],
+        provider: context.name, reason: before === after ? "updated" : after ? "added" : "removed",
+        added: !before && after ? tools : [], removed: before && !after ? tools : [],
       }, undefined, { editableFields: [] }).catch(() => {});
     },
   });
-  return { ...settings, current: (): Config => ({ ...startup, ...values }) };
+  return { ...settings, current: () => configNow };
 }
 
 export async function passwordFor(context: PluginContext, source: Source): Promise<string | undefined> {

@@ -6,7 +6,8 @@
   "want": ["secret@1"],
   "permissions": [
     "settings.providers.windline-computer.read",
-    "settings.providers.windline-computer.write"
+    "settings.providers.windline-computer.write",
+    "settings.providers.windline-computer.action.*"
   ],
   "config": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",

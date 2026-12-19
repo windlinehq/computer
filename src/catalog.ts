@@ -40,12 +40,16 @@ export function catalog(config: Config) {
     };
     return [name, { spec, validate: ajv.compile<Input>(inputSchema) }] as const;
   }
-  return new Map([
+  if (!names.length) return new Map<string, ReturnType<typeof tool>[1]>();
+  const hasDefault = names.includes(config.defaultSource);
+  const entries = new Map([
     tool("start", "Start using a computer in this session. Call look next. Stop before switching sources.",
-      object({ source: { type: "string", enum: names, default: config.defaultSource } })),
+      object({ source: { type: "string", enum: names,
+        ...(hasDefault ? { default: config.defaultSource } : {}) } }, hasDefault ? [] : ["source"])),
     tool("look", "Capture the active computer at native resolution. Use the image pixel coordinates for interact, with (0,0) at top left."),
     tool("interact", "Send events in order to the active computer. Move before clicking. Click defaults to one left click. Type inserts text, key presses a chord, and wait pauses in milliseconds. Call look to check the result.",
       object({ events }, ["events"])),
     tool("stop", "Disconnect this session's computer without shutting down the desktop."),
   ]);
+  return entries;
 }

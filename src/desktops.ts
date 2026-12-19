@@ -8,6 +8,7 @@ type Session = {
   source: string;
   desktop?: Desktop;
   busy: boolean;
+  lifetime: AbortController;
   timer?: ReturnType<typeof setTimeout>;
   closing?: Promise<void>;
 };
@@ -22,6 +23,8 @@ export function failure(errorCode: NonNullable<ToolResult["errorCode"]>, text: s
 
 export class Desktops {
   private readonly sessions = new Map<string, Session>();
+  private readonly probes = new Set<Promise<unknown>>();
+  private readonly shutdown = new AbortController();
 
   constructor(private readonly connect: Connect) {}
 
@@ -33,7 +36,44 @@ export class Desktops {
       .finally(() => this.sessions.delete(owner));
   }
 
+  async disconnectDisabled(config: Config) {
+    const closing: Promise<void>[] = [];
+    for (const [owner, session] of this.sessions) {
+      if (Object.hasOwn(config.sources, session.source)) continue;
+      session.lifetime.abort();
+      // A busy session closes in execute after its backend releases the call.
+      if (!session.busy) closing.push(this.disconnect(owner, session));
+    }
+    await Promise.allSettled(closing);
+  }
+
+  async testConnection(source: string, config: Config) {
+    const owner = "probe-" + crypto.randomUUID();
+    const timeout = AbortSignal.timeout(config.timeoutMs);
+    const signal = AbortSignal.any([timeout, this.shutdown.signal]);
+    const test = this.execute(owner, "start", { source }, config, signal).finally(async () => {
+      const session = this.sessions.get(owner);
+      if (session) await this.disconnect(owner, session);
+    });
+    this.probes.add(test);
+    try {
+      const result = await test;
+      const detail = result.content[0];
+      if (result.isError) return { ok: false, text: detail.type === "text" ? detail.text : "Connection failed." };
+      const text = config.sources[source].type === "rdp"
+        ? "FreeRDP opened a window and closed it. Windows sign-in may still be pending."
+        : "Connected and disconnected successfully.";
+      return { ok: true, text };
+    } catch {
+      return { ok: false, text: timeout.aborted ? "Connection timed out." : "Connection test failed." };
+    } finally {
+      this.probes.delete(test);
+    }
+  }
+
   async close() {
+    this.shutdown.abort();
+    await Promise.allSettled(this.probes);
     await Promise.allSettled(Array.from(this.sessions, ([owner, session]) => this.disconnect(owner, session)));
   }
 
@@ -44,10 +84,11 @@ export class Desktops {
     if (session?.busy) return error("A computer operation is already in progress. Wait for it to finish.");
     if (name === "start") {
       const source = input.source ?? config.defaultSource;
+      if (!Object.hasOwn(config.sources, source)) return error("Choose an enabled computer source.");
       if (session && session.source !== source) return error("Stop the current computer before switching sources.");
       if (!session) {
         if ([...this.sessions.values()].some(s => s.source === source)) return error("That source is busy in another session.");
-        session = { source, busy: true };
+        session = { source, busy: true, lifetime: new AbortController() };
         this.sessions.set(owner, session);
       }
     }
@@ -59,6 +100,7 @@ export class Desktops {
       return message("Disconnected.");
     }
 
+    signal = AbortSignal.any([signal, session.lifetime.signal]);
     let completed = 0;
     try {
       const source = config.sources[session.source];
@@ -81,6 +123,7 @@ export class Desktops {
         signal.throwIfAborted();
         if (event.type === "wait") await wait(event.ms, undefined, { signal });
         else await desktop.input(event, signal);
+        signal.throwIfAborted();
         completed++;
       }
       return message(`Completed ${completed} events.`);

@@ -3,6 +3,9 @@ import { mkdtempDisposable, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
 import type { PluginContext } from "@windline/sdk";
+import { tools } from "../src/provider.js";
+import type { Source } from "../src/types.js";
+import { Desktops } from "../src/desktops.js";
 import { openSettings, passwordFor } from "../src/settings.js";
 
 const manifest = await Bun.file(join(import.meta.dir, "../windline.json")).json();
@@ -19,16 +22,24 @@ test("the manifest permits named sources and rejects inline passwords and ambigu
   ]) expect(validate({ sources: { invalid } })).toBe(false);
 });
 
-test("settings select a configured source and persist only overrides", async () => {
-  await using dir = await mkdtempDisposable(join(import.meta.dir, ".settings-"));
-  const context = {
-    name: "windline-computer", dataDir: dir.path,
-    config: { sources: { remote: { type: "vnc", host: "127.0.0.1", passwordEnv: "PRIVATE_ENV" }, local: { type: "local" } } },
+function fixture(dataDir: string) {
+  return {
+    name: "windline-computer", dataDir,
+    config: { sources: {
+      remote: { type: "rdp", host: "private.test", username: "PRIVATE_USER", passwordEnv: "PRIVATE_ENV" },
+      local: { type: "local" },
+    } },
     permissions: { check: () => ({ allowed: true, userId: "owner" }) },
     tokens: { verifyDelegation: () => ({ userId: "owner" }) },
     async emit() { return { cancelled: false, cancels: [], errors: [] }; },
   } as unknown as PluginContext;
-  const settings = await openSettings(context);
+}
+
+test("settings select a configured source and persist only overrides", async () => {
+  await using dir = await mkdtempDisposable(join(import.meta.dir, ".settings-"));
+  const context = fixture(dir.path);
+  const desktops = new Desktops(async () => { throw new Error("Unexpected connection"); });
+  const settings = await openSettings(context, desktops);
   expect(settings.current().defaultSource).toBe("local");
   const caller = { caller: "plugin:test" };
   const proof = { delegation: "proof" };
@@ -45,7 +56,7 @@ test("settings select a configured source and persist only overrides", async () 
   expect(settings.current().defaultSource).toBe("remote");
   settings.dispose();
   expect(JSON.parse(await readFile(join(dir.path, "settings.json"), "utf8"))).toEqual({ defaultSource: "remote" });
-  const restored = await openSettings(context);
+  const restored = await openSettings(context, desktops);
   expect(restored.current().defaultSource).toBe("remote");
   restored.dispose();
 });
@@ -60,4 +71,109 @@ test("secret references select an explicit provider and preserve password whites
   expect(await passwordFor(ctx, source)).toBe(" test ");
   expect(calls).toEqual([["secret@1", "second", "get", { id: "desktop" }]]);
   await expect(passwordFor(ctx, { ...source, passwordSecret: "desktop" })).rejects.toThrow();
+});
+
+test("RDP size is staged, saved and tested without exposing or redirecting credentials", async () => {
+  await using dir = await mkdtempDisposable(join(import.meta.dir, ".settings-"));
+  const context = fixture(dir.path);
+  const log: (Source | string)[] = [];
+  const desktops = new Desktops(async source => {
+    log.push(source);
+    if (source.type === "local") throw new Error("PRIVATE_ENV");
+    return {
+      async look() { log.push("look"); throw new Error(); },
+      async input() { log.push("input"); },
+      async close() { log.push("close"); },
+    };
+  });
+  const settings = await openSettings(context, desktops);
+  const caller = { caller: "plugin:test" };
+  const opened = await settings.scope.open(caller, { delegation: "proof" });
+  if (!opened.ok) throw new Error(opened.code);
+  let { snapshot } = opened;
+  const proof = () => ({ sessionId: snapshot.sessionId, revision: snapshot.revision, delegation: "proof" });
+  expect(JSON.stringify(snapshot)).not.toMatch(/private.test|PRIVATE_USER|PRIVATE_ENV/);
+  const size = { width: 1600, height: 900 };
+  const resize = (value: Record<string, number | string>) => settings.scope.change(caller, {
+    ...proof(), inputId: "resolution.remote", mode: "configured", op: "set", value,
+  });
+  for (const value of [{ ...size, host: "other.test" }, { ...size, passwordEnv: "other" }, { ...size, width: 4097 }, { width: 640 }]) {
+    expect(await resize(value)).toMatchObject({ ok: false, code: "INVALID" });
+  }
+  const changed = await resize(size);
+  if (!changed.ok) throw new Error(changed.code);
+  snapshot = changed.snapshot;
+  expect(settings.current().sources.remote).not.toHaveProperty("width");
+  const saved = await settings.scope.save(caller, proof());
+  if (!saved.ok) throw new Error(saved.code);
+  snapshot = saved.snapshot;
+  expect(settings.current().sources.remote).toMatchObject(size);
+  expect(await settings.scope.action(caller, { ...proof(), actionId: "test-remote" })).toMatchObject({ ok: false });
+  expect(log).toEqual([]);
+  const tested = await settings.scope.action(caller, { ...proof(), actionId: "test-remote", confirmed: true });
+  if (!tested.ok) throw new Error(tested.code);
+  snapshot = tested.snapshot;
+  expect(JSON.stringify(snapshot)).toContain("FreeRDP opened a window");
+  expect(log).toEqual([{ ...size, type: "rdp", host: "private.test", username: "PRIVATE_USER", passwordEnv: "PRIVATE_ENV" }, "close"]);
+  const failed = await settings.scope.action(caller, { ...proof(), actionId: "test-local", confirmed: true });
+  expect(JSON.stringify(failed)).toContain("Could not start local");
+  expect(JSON.stringify(failed)).not.toContain("PRIVATE_ENV");
+  settings.dispose();
+  expect(JSON.parse(await readFile(join(dir.path, "settings.json"), "utf8"))).toEqual({ "resolution.remote": size });
+  const restored = await openSettings(context, desktops);
+  expect(restored.current().sources.remote).toMatchObject(size);
+  restored.dispose();
+  await desktops.close();
+});
+
+test("disabling a source disconnects it, invalidates direct calls and never silently switches desktops", async () => {
+  await using dir = await mkdtempDisposable(join(import.meta.dir, ".settings-"));
+  const context = fixture(dir.path);
+  let connections = 0;
+  const desktops = new Desktops(async () => {
+    connections++;
+    return {
+      async look() { throw new Error(); },
+      async input() {},
+      async close() { connections--; },
+    };
+  });
+  const settings = await openSettings(context, desktops);
+  const provider = tools(context, settings.current, desktops);
+  const caller = { caller: "plugin:test" };
+  const opened = await settings.scope.open(caller, { delegation: "proof" });
+  if (!opened.ok) throw new Error(opened.code);
+  let { snapshot } = opened;
+  const proof = () => ({ sessionId: snapshot.sessionId, revision: snapshot.revision, delegation: "proof" });
+  const set = async (inputId: string, value: boolean | number) => {
+    const result = await settings.scope.change(caller, { ...proof(), inputId, mode: "live", op: "set", value });
+    if (!result.ok) throw new Error(result.code);
+    snapshot = result.snapshot;
+  };
+  const start = (input = {}) => provider.scope.invokeTool(caller, { name: "start", input, callId: crypto.randomUUID() });
+  await start();
+  expect(connections).toBe(1);
+  const probe = () => settings.scope.action(caller, { ...proof(), actionId: "test-local", confirmed: true });
+  const busy = await probe();
+  if (!busy.ok) throw new Error(busy.code);
+  snapshot = busy.snapshot;
+  expect(JSON.stringify(snapshot)).toContain("busy in another session");
+  expect(connections).toBe(1);
+  await set("enabled.local", false);
+  expect(connections).toBe(0);
+  expect(await start({ source: "local" })).toMatchObject({ errorCode: "TOOL_INVALID_INPUT" });
+  expect(await start()).toMatchObject({ errorCode: "TOOL_INVALID_INPUT" });
+  expect(await probe()).toMatchObject({ ok: false, code: "DISABLED" });
+  expect((await provider.scope.getTool(caller, "start"))?.inputSchema).toMatchObject({ required: ["source"] });
+  await set("enabled.remote", false);
+  expect(await provider.scope.listTools(caller)).toEqual([]);
+  await set("enabled.local", true);
+  await set("screenshotQuality", 77);
+  expect((await start()).isError).toBeFalsy();
+  settings.dispose();
+  await provider.close();
+  const restored = await openSettings(context, desktops);
+  expect(restored.current().screenshotQuality).toBe(77);
+  expect(Object.keys(restored.current().sources)).toEqual(["local"]);
+  restored.dispose();
 });

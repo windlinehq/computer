@@ -52,7 +52,15 @@ Supply either `passwordEnv` (the name of an environment variable) or `passwordSe
 - **Direct VNC** connects over TCP on port 5900 by default. With a username and password it uses VeNCrypt Plain. For classic VNC authentication, omit the username. Classic VNC uses only the first eight password bytes. Omit both credentials only if the server explicitly allows unauthenticated access. Use a trusted tunnel or isolated network. **This client does not encrypt VNC traffic.** VeNCrypt Plain sends the password in cleartext. TLS-only servers require a compatible gateway. The client requests raw true-color frames up to 16,777,216 pixels. Large screens need more bandwidth.
 - **RDP** uses FreeRDP on an isolated Xvfb display. Install `xfreerdp3` or `xfreerdp`, `Xvfb`, `xdotool` and `scrot`. Provide a username and a password reference. The optional `domain` selects a Windows domain. Defaults are port 3389 and 1280 by 800 pixels. Use a server certificate trusted by the system. The client passes passwords through standard input and disables clipboard sharing. Startup waits up to 20 seconds for a visible window.
 
-The `settings@1` page lets you change the default source, tool timeout, idle disconnect interval and screenshot quality. Saved overrides persist in plugin data. Changes apply on the next call and do not switch an existing connection. Edit source addresses and credential references in startup config. Settings permissions are `settings.providers.windline-computer.read` and `settings.providers.windline-computer.write`.
+## Settings
+
+Use `settings@1` to choose a default desktop, set timeouts and adjust screenshot quality. These changes apply on the next call. Saved overrides persist in plugin data. Add and remove sources or change addresses, accounts and credential references in startup config.
+
+- **Enable source** controls availability immediately. Disabling a desktop interrupts its active session. When the default is disabled, `start` requires an explicit source. Disabling every desktop hides the computer tools.
+- **RDP resolution** accepts widths from 640 to 4096 and heights from 480 to 2160 pixels. Save the change, then stop and restart the session to apply it.
+- **Test connection** asks for confirmation, opens the saved connection, then closes it without taking a screenshot or sending input. It skips busy sources and respects the tool timeout. A remote login can interrupt a session outside Windline. For RDP, success means FreeRDP opened a window. Windows sign-in may still be pending.
+
+Settings access uses `settings.providers.windline-computer.read` and `settings.providers.windline-computer.write`. Connection tests require read access and the source's action permission. For example, grant `settings.providers.windline-computer.action.test-lab` to allow testing `lab`. Use `settings.providers.windline-computer.action.*` to allow tests for all configured sources.
 
 ## Using the tools
 
