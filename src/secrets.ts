@@ -35,8 +35,7 @@ function isNotFound(error: unknown) {
 
 export async function findCredentialMetadata(context: PluginContext, name: string): Promise<ManagedCredential | undefined> {
   const providers = context.scopes.providers("secret@1");
-  const matches: ManagedCredential[] = [];
-  for (const provider of providers) {
+  const results = await Promise.all(providers.map(async (provider): Promise<ManagedCredential | undefined> => {
     let result: unknown;
     try {
       result = await context.scopes.call("secret@1", provider, "getMetadata", { name });
@@ -45,9 +44,11 @@ export async function findCredentialMetadata(context: PluginContext, name: strin
     }
     if (result !== null && result !== undefined) {
       if (!metadata(result)) throw new Error("Could not check saved desktop credentials.");
-      matches.push({ provider, metadata: result });
+      return { provider, metadata: result };
     }
-  }
+    return undefined;
+  }));
+  const matches = results.filter((entry): entry is ManagedCredential => entry !== undefined);
   if (matches.length > 1) throw new Error("More than one saved desktop credential exists.");
   return matches[0];
 }
@@ -55,20 +56,20 @@ export async function findCredentialMetadata(context: PluginContext, name: strin
 /** Read a named plugin-scoped credential without requiring metadata/list access. */
 export async function readNamedCredential(context: PluginContext, name: string): Promise<ManagedCredentialValue | undefined> {
   const providers = context.scopes.providers("secret@1");
-  const matches: ManagedCredentialValue[] = [];
-  for (const provider of providers) {
+  const results = await Promise.all(providers.map(async (provider): Promise<ManagedCredentialValue | undefined> => {
     let result: unknown;
     try {
       result = await context.scopes.call("secret@1", provider, "get", { name });
     } catch (error) {
-      if (isNotFound(error)) continue;
+      if (isNotFound(error)) return undefined;
       throw new Error("Could not read saved desktop credentials.");
     }
     if (!result || typeof result !== "object") throw new Error("Could not read saved desktop credentials.");
     const item = result as { metadata?: unknown; value?: unknown };
     if (!metadata(item.metadata) || item.value === undefined) throw new Error("Could not read saved desktop credentials.");
-    matches.push({ provider, metadata: item.metadata, value: item.value });
-  }
+    return { provider, metadata: item.metadata, value: item.value };
+  }));
+  const matches = results.filter((entry): entry is ManagedCredentialValue => entry !== undefined);
   if (matches.length > 1) throw new Error("More than one saved desktop credential exists.");
   return matches[0];
 }
@@ -112,12 +113,12 @@ export async function removeCredential(context: PluginContext, provider: string,
 }
 
 export async function removeNamedCredential(context: PluginContext, name: string) {
-  for (const provider of context.scopes.providers("secret@1")) {
+  await Promise.all(context.scopes.providers("secret@1").map(async (provider) => {
     try {
       await context.scopes.call("secret@1", provider, "delete", { name });
     } catch (error) {
-      if (isNotFound(error)) continue;
+      if (isNotFound(error)) return;
       throw new Error("Could not remove the saved desktop password.");
     }
-  }
+  }));
 }

@@ -1,6 +1,6 @@
 import { join } from "node:path";
-import type { Desktop, LocalSource } from "./types.js";
-import { commands, checkMove, DriverError, localDesktop, pngCapture, type Run, type Send } from "./local-driver.js";
+import type { Desktop, InputEvent, LocalSource } from "./types.js";
+import { commands, checkMove, DriverError, localDesktop, pngCapture, type Capture, type Run, type Send, type Size } from "./local-driver.js";
 
 export function displayEnvironment(source: LocalSource, xauthority?: string): Record<string, string> {
   const display = source.display ?? process.env.DISPLAY;
@@ -54,13 +54,15 @@ export function x11Capture(run: Run) {
   return pngCapture(run, "scrot", ["--silent", "--pointer"]);
 }
 
-function x11Input(run: Run): Send {
-  const geometry = x11Geometry(run);
+function x11Input(
+  run: Run,
+  geometry: (event: Extract<InputEvent, { type: "move" }>, op: AbortSignal) => Promise<Size>,
+): Send {
   return async (event, op) => {
     const send = (args: string[], text?: string) => run("xdotool", args, op, text);
     switch (event.type) {
       case "move": {
-        checkMove(event, await geometry(op));
+        checkMove(event, await geometry(event, op));
         // --sync would wait forever when the pointer is already there.
         await send(["mousemove", String(event.x), String(event.y)]);
         break;
@@ -89,6 +91,21 @@ export async function openX11(
   xauthority?: string,
 ): Promise<Desktop> {
   const run = commands(displayEnvironment(source, xauthority));
-  await x11Geometry(run)(signal);
-  return localDesktop(x11Capture(run), x11Input(run));
+  const queryGeometry = x11Geometry(run);
+  let cachedSize = await queryGeometry(signal);
+  const capture = x11Capture(run);
+  const look: Capture = async (op) => {
+    const frame = await capture(op);
+    cachedSize = { width: frame.width, height: frame.height };
+    return frame;
+  };
+  const geometry = async (event: Extract<InputEvent, { type: "move" }>, op: AbortSignal): Promise<Size> => {
+    if (!Number.isSafeInteger(event.x) || !Number.isSafeInteger(event.y) || event.x < 0 || event.y < 0
+        || (event.x < cachedSize.width && event.y < cachedSize.height)) {
+      return cachedSize;
+    }
+    cachedSize = await queryGeometry(op);
+    return cachedSize;
+  };
+  return localDesktop(look, x11Input(run, geometry));
 }

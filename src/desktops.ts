@@ -201,13 +201,23 @@ export class Desktops {
         return message(`Using ${label}. ${note}. Call look for the current screen.`);
       }
       if (name === "look") {
-        stage = "capture";
-        const { png, width, height } = await desktop.look(signal);
-        signal.throwIfAborted();
         const quality = config.screenshotQuality;
         const jpeg = quality < 100;
+        stage = "capture";
+        if (desktop.lookEncoded) {
+          const { data, mimeType, width, height } = await desktop.lookEncoded(quality, signal);
+          signal.throwIfAborted();
+          return { content: [
+            { type: "text", text: `${session.source}: ${width} x ${height} pixels. Top left (0,0), bottom right (${width - 1},${height - 1}).` },
+            { type: "image", data, mimeType },
+          ] };
+        }
+        const { png, width, height } = await desktop.look(signal);
+        signal.throwIfAborted();
         stage = `encode format=${jpeg ? "jpeg" : "png"} quality=${quality} size=${width}x${height} pngBytes=${png.byteLength}`;
-        const data = jpeg ? await new Bun.Image(png).jpeg({ quality }).toBase64() : Buffer.from(png).toString("base64");
+        const data = jpeg
+          ? await new Bun.Image(png).jpeg({ quality }).toBase64()
+          : Buffer.from(png.buffer, png.byteOffset, png.byteLength).toString("base64");
         signal.throwIfAborted();
         return { content: [
           { type: "text", text: `${session.source}: ${width} x ${height} pixels. Top left (0,0), bottom right (${width - 1},${height - 1}).` },

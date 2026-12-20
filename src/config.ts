@@ -209,35 +209,41 @@ export function createConfiguration(context: PluginContext, desktops: Desktops) 
       group: "General",
       tone: Object.hasOwn(configNow.sources, configNow.defaultSource) ? "neutral" : "warning",
     });
-    for (const name of names) {
+    const managedNames = names.filter(name => {
       const source = allSources[name];
-      if ((source.type !== "rdp" && source.type !== "vnc") || source.passwordSecret) continue;
+      return (source.type === "rdp" || source.type === "vnc") && !source.passwordSecret;
+    });
+    const managedDisplays = await Promise.all(managedNames.map(async (name): Promise<NonNullable<ConfigDetails["displays"]>[number]> => {
+      const source = allSources[name];
       try {
         const managed = await findCredentialMetadata(context, credentialName(name));
         if (managed) {
-          displays.push({
+          const bound = managed.metadata.labels?.windlineBinding === credentialBinding(source);
+          return {
             title: `Saved password: ${name}`,
-            text: managed.metadata.labels?.windlineBinding === credentialBinding(source)
+            text: bound
               ? "A saved password is available for this connection."
               : "A saved password is bound to a different connection.",
             group: name,
-            tone: managed.metadata.labels?.windlineBinding === credentialBinding(source) ? "success" : "warning",
-          });
-        } else displays.push({
+            tone: bound ? "success" : "warning",
+          };
+        }
+        return {
           title: `Saved password: ${name}`,
           text: "No managed password is saved.",
           group: name,
           tone: "neutral",
-        });
+        };
       } catch {
-        displays.push({
+        return {
           title: `Saved password: ${name}`,
           text: "Saved password status is unavailable.",
           group: name,
           tone: "warning",
-        });
+        };
       }
-    }
+    }));
+    displays.push(...managedDisplays);
     return {
       options: { providers: options, enabledProviders: enabledOptions },
       actions: availableActions(names, allSources),

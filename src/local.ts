@@ -1,5 +1,5 @@
 import type { Desktop, LocalSource } from "./types.js";
-import { commands, DriverError, localDesktop, pngCapture, type Capture, type Size } from "./local-driver.js";
+import { commands, DriverError, localDesktop, pngCaptureStdout, type Capture, type Size } from "./local-driver.js";
 import { displayEnvironment, openX11, x11Capture, x11Geometry } from "./x11.js";
 import { validateYdotool, ydotoolInput } from "./ydotool.js";
 
@@ -38,23 +38,33 @@ export async function openLocal(source: LocalSource, signal: AbortSignal): Promi
   }
   let capture: Capture;
   let geometry: (signal: AbortSignal) => Promise<Size>;
+  let size: Size | undefined;
   if (platform === "wayland") {
     if (!Bun.which("grim")) throw new DriverError("Wayland capture requires grim.");
-    capture = pngCapture(run, "grim", ["-c", "-s", "1"]);
+    capture = pngCaptureStdout(run, "grim", ["-c", "-s", "1", "-"]);
     geometry = capture;
   } else {
     if (!Bun.which("scrot")) throw new DriverError("X11 capture requires scrot.");
     capture = x11Capture(run);
     geometry = Bun.which("xdotool") ? x11Geometry(run) : capture;
-    if (geometry !== capture) await geometry(signal);
+    if (geometry !== capture) size = await geometry(signal);
   }
   // Capture-only drivers learn the desktop bounds from the most recent frame.
-  let size: Size | undefined;
   const look: Capture = async op => {
     const frame = await capture(op);
     size = { width: frame.width, height: frame.height };
     return frame;
   };
-  const bounds = geometry === capture ? async (op: AbortSignal) => size ?? await look(op) : geometry;
+  const bounds = geometry === capture
+    ? async (op: AbortSignal) => size ?? await look(op)
+    : async (op: AbortSignal, x?: number, y?: number) => {
+        if (size && x !== undefined && y !== undefined
+            && (!Number.isSafeInteger(x) || !Number.isSafeInteger(y) || x < 0 || y < 0
+              || (x < size.width && y < size.height))) {
+          return size;
+        }
+        size = await geometry(op);
+        return size;
+      };
   return { ...localDesktop(look, ydotoolInput(run, bounds)), validateInput: validateYdotool };
 }

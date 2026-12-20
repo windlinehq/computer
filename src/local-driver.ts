@@ -63,6 +63,16 @@ export function pngCapture(run: Run, command: string, args: string[]): Capture {
   };
 }
 
+export function pngCaptureStdout(run: Run, command: string, args: string[]): Capture {
+  return async op => {
+    op.throwIfAborted();
+    const png = await run(command, args, op);
+    op.throwIfAborted();
+    if (png.byteLength > MAX_SCREENSHOT_BYTES) throw new DriverError("Screenshot exceeds the size limit.");
+    return { png, ...readPngDimensions(png) };
+  };
+}
+
 export type Size = Pick<Frame, "width" | "height">;
 export function checkMove(event: Extract<InputEvent, { type: "move" }>, { width, height }: Size) {
   if (!Number.isSafeInteger(event.x) || !Number.isSafeInteger(event.y)) throw new TypeError("Expected integer coordinates.");

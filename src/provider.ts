@@ -1,4 +1,4 @@
-import type { PluginContext, ToolInvocationRequest, ToolResult, ToolRunRecord, ToolsScopeProvider } from "@windline/sdk";
+import type { PluginContext, ToolInvocationRequest, ToolResult, ToolRunRecord, ToolSpec, ToolsScopeProvider } from "@windline/sdk";
 import { catalog } from "./catalog.js";
 import { type Desktops, failure } from "./desktops.js";
 import type { Config } from "./types.js";
@@ -12,16 +12,16 @@ export function tools(context: PluginContext, current: () => Config, desktops: D
   let catalogKey: string;
 
   function available(config: Config) {
-    const key = JSON.stringify([config.defaultSource, Object.keys(config.sources)]);
+    const key = JSON.stringify([
+      config.defaultSource,
+      !!config.implicitLocal,
+      Object.entries(config.sources).map(([name, source]) => [name, source.type]),
+    ]);
     if (catalogKey !== key) {
       entries = catalog(config);
       catalogKey = key;
     }
     return entries;
-  }
-
-  function specs() {
-    return structuredClone(Array.from(available(current()).values(), entry => entry.spec));
   }
 
   function allowed(caller: string, record: ToolRunRecord, action: "read" | "manage") {
@@ -101,10 +101,20 @@ export function tools(context: PluginContext, current: () => Config, desktops: D
   }
 
   const scope: ToolsScopeProvider = {
-    listTools: (_, f) => specs().filter(s =>
-      (!f?.prefix || s.name.startsWith(f.prefix)) && (!f?.names || f.names.includes(s.name)) &&
-      (!f?.tags || f.tags.every(tag => s.tags?.includes(tag)))),
-    getTool: (_, name) => specs().find(spec => spec.name === name) ?? null,
+    listTools: (_, f) => {
+      const result: ToolSpec[] = [];
+      for (const { spec } of available(current()).values()) {
+        if ((!f?.prefix || spec.name.startsWith(f.prefix)) && (!f?.names || f.names.includes(spec.name)) &&
+            (!f?.tags || f.tags.every(tag => spec.tags?.includes(tag)))) {
+          result.push(structuredClone(spec));
+        }
+      }
+      return result;
+    },
+    getTool: (_, name) => {
+      const entry = available(current()).get(name);
+      return entry ? structuredClone(entry.spec) : null;
+    },
     invokeTool: (call, request) => invoke(call.caller, request),
     cancelToolRun({ caller }, id) {
       const run = active.get(id);

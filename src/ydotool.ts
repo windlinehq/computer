@@ -38,7 +38,7 @@ export function chord(keys: string[]) {
   return { sequence: [...pressed.map(code => `${code}:1`), ...release], release };
 }
 
-export function ydotoolInput(run: Run, geometry: (signal: AbortSignal) => Promise<Size>): Send {
+export function ydotoolInput(run: Run, geometry: (signal: AbortSignal, x?: number, y?: number) => Promise<Size>): Send {
   return async (event, signal) => {
     signal.throwIfAborted();
     // Finish releases if cancellation kills the CLI between a press and its release.
@@ -53,7 +53,7 @@ export function ydotoolInput(run: Run, geometry: (signal: AbortSignal) => Promis
     }
     switch (event.type) {
       case "move":
-        checkMove(event, await geometry(signal));
+        checkMove(event, await geometry(signal, event.x, event.y));
         await send(["mousemove", "--absolute", "-x", String(event.x), "-y", String(event.y)]);
         break;
       case "click": {

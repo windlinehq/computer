@@ -30,8 +30,16 @@ export interface Frame {
   height: number;
 }
 
+export interface EncodedFrame {
+  data: string;
+  mimeType: "image/png" | "image/jpeg";
+  width: number;
+  height: number;
+}
+
 export interface Desktop {
   look(signal: AbortSignal): Promise<Frame>;
+  lookEncoded?(quality: number, signal: AbortSignal): Promise<EncodedFrame>;
   validateInput?(event: InputEvent): string | undefined;
   input(event: InputEvent, signal: AbortSignal): Promise<void>;
   close(): Promise<void>;

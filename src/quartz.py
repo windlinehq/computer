@@ -74,5 +74,22 @@ def main(event):
             time.sleep(0.003)
 
 
+def run_loop():
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            main(json.loads(line))
+            sys.stdout.write('{"ok":true}\n')
+            sys.stdout.flush()
+        except Exception as exc:
+            sys.stdout.write(json.dumps({"ok": False, "error": str(exc)}) + "\n")
+            sys.stdout.flush()
+
+
 if __name__ == '__main__':
-    main(json.load(sys.stdin))
+    if '--loop' in sys.argv[1:]:
+        run_loop()
+    else:
+        main(json.load(sys.stdin))
