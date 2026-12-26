@@ -90,8 +90,8 @@
       { "not": { "required": ["sources", "providers"] } }
     ],
     "properties": {
-      "providers": { "$ref": "#/$defs/providers" },
-      "sources": { "$ref": "#/$defs/providers" },
+      "providers": { "$ref": "#/$defs/providers", "x-windline": { "setup": true } },
+      "sources": { "$ref": "#/$defs/providers", "x-windline": { "setup": true } },
       "defaultProvider": {
         "title": "Default provider",
         "description": "Provider used when starting a desktop without an explicit provider.",

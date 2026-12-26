@@ -5,6 +5,7 @@ import { createConfiguration, passwordFor, validateConfig } from "./config.js";
 import { openLocal } from "./local.js";
 import { openVnc } from "./vnc.js";
 import { openRdp } from "./rdp.js";
+import { run } from "./cli.js";
 
 let state: {
   tools: ReturnType<typeof tools>;
@@ -21,6 +22,7 @@ function bind<T extends object>(keys: readonly (keyof T & string)[], select: (re
 }
 
 export default {
+  run,
   config: {
     validate: validateConfig,
     describe(query: ConfigQuery) {

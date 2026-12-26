@@ -209,7 +209,7 @@ export function createConfiguration(context: PluginContext, desktops: Desktops) 
       group: "General",
       tone: Object.hasOwn(configNow.sources, configNow.defaultSource) ? "neutral" : "warning",
     });
-    const managedNames = names.filter(name => {
+    const managedNames = context.cliInvocation ? [] : names.filter(name => {
       const source = allSources[name];
       return (source.type === "rdp" || source.type === "vnc") && !source.passwordSecret;
     });

@@ -87,7 +87,8 @@ test("the manifest exposes safe config fields and has no settings scope", () => 
     .filter(([, schema]) => (schema as { [key: string]: { editable?: boolean } })["x-windline"]?.editable === true)
     .map(([name]) => name);
   expect(editable).toEqual(["defaultProvider", "disabledProviders", "rdpResolutions", "screenshotQuality", "timeoutMs", "idleTimeoutMs"]);
-  expect((properties.providers as { [key: string]: unknown })["x-windline"]).toBeUndefined();
+  expect(properties.providers["x-windline"]).toEqual({ setup: true });
+  expect(properties.sources["x-windline"]).toEqual({ setup: true });
   expect(validateSchema({
     providers: {
       local: { type: "local" },

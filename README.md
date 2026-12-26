@@ -32,6 +32,10 @@ On macOS, give the process Screen Recording and Accessibility access. Install `p
 
 ## Desktop providers
 
+Run `windline plugin computer setup` in a terminal to add a local, virtual, VNC or RDP desktop, or to choose an enabled default provider and adjust screenshot quality and timeouts. The wizard previews changes before saving and keeps existing provider entries. If you add a provider to a fresh installation, the existing shared local desktop stays available.
+
+The wizard saves provider definitions through Core's local setup API. On earlier Core versions, add providers directly to `config.toml` using the examples below. Run `windline plugin reload computer` after adding a provider, or start the runtime if it is stopped. Rerun setup to make the new provider the default. For VNC and RDP, prepare any password in a Windline secret or the runtime's environment and enter its reference. Setup leaves connection testing to the config view.
+
 The `providers` map in `config.toml` replaces the implicit provider. Each key names a provider. Multiple providers can use the same type with different settings. The default is `local` if configured, otherwise the alphabetically first name. An explicit `defaultProvider` must exist. The legacy `sources` and `defaultSource` keys and `local-desktop`, `vnc-desktop` and `rdp-desktop` type names remain valid. Use `providers` and `defaultProvider` in new config.
 
 ```toml
@@ -144,4 +148,4 @@ Each active connection belongs to its calling plugin, owner and session, includi
 
 `src/desktop-providers.ts` defines fixed targets and providers that create instances. Each instance attaches a `Desktop` driver. `src/local.ts` selects host capture and input implementations. `src/desktops.ts` owns session attachment, disconnection and scheduling. A container provider could create a container, attach with the existing VNC driver, and remove the container on destroy.
 
-Run `bun run typecheck` and `bun test`. The Core integration test uses a temporary Windline home and a private Xvfb display. It needs a sibling Core checkout with dependencies installed, plus `Xvfb`, `xdotool`, `scrot`, `xsetroot`, `xev`, `x0vncserver` and `vncpasswd`. It checks image pixels and observes keyboard and mouse events over both X11 and a loopback TigerVNC connection. The RDP fixture uses `xmessage` as a stand-in for the FreeRDP executable and checks the private display, standard input and cleanup. It does not test Windows authentication or an RDP server.
+Run `bun run typecheck` and `bun test`. Guided setup tests require a sibling Core checkout with dependencies installed. Run `bun test test/setup.test.ts` to exercise setup without launching or connecting to desktops. The desktop integration test also needs `Xvfb`, `xdotool`, `scrot`, `xsetroot`, `xev`, `x0vncserver` and `vncpasswd`. It checks image pixels and observes keyboard and mouse events over both X11 and a loopback TigerVNC connection. The RDP fixture uses `xmessage` as a stand-in for the FreeRDP executable and checks the private display, standard input and cleanup. It does not test Windows authentication or an RDP server.
