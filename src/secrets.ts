@@ -104,14 +104,6 @@ export async function readCredential(context: PluginContext, provider: string, i
   }
 }
 
-export async function removeCredential(context: PluginContext, provider: string, id: string) {
-  try {
-    await context.scopes.call("secret@1", provider, "delete", { id });
-  } catch {
-    throw new Error("Could not remove the saved desktop password.");
-  }
-}
-
 export async function removeNamedCredential(context: PluginContext, name: string) {
   await Promise.all(context.scopes.providers("secret@1").map(async (provider) => {
     try {

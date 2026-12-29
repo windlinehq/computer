@@ -14,7 +14,6 @@ import {
   findCredentialMetadata,
   readNamedCredential,
   readCredential,
-  removeCredential,
   removeNamedCredential,
   saveCredential,
 } from "./secrets.js";
