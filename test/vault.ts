@@ -3,7 +3,6 @@ import type { PluginContext, SecretMetadata } from "@windline/sdk";
 export function vault() {
   const values = new Map<string, { metadata: SecretMetadata; value: string }>();
   const providers = ["vault"];
-  let broken = false;
   const scopes = {
     providers: () => [...providers],
     async call(scope: string, provider: string, method: string, raw: unknown) {
@@ -34,7 +33,7 @@ export function vault() {
       if (method === "get") {
         const entry = input.id ? values.get(input.id) : existing;
         if (!entry) throw Object.assign(new Error("Not found"), { code: "SECRET_NOT_FOUND" });
-        return { metadata: entry.metadata, value: broken ? "truncated" : entry.value };
+        return { metadata: entry.metadata, value: entry.value };
       }
       if (method === "delete") {
         const entry = input.id ? values.get(input.id) : existing;
@@ -44,5 +43,5 @@ export function vault() {
       throw new Error("Unexpected credential operation.");
     },
   } as unknown as PluginContext["scopes"];
-  return { values, providers, scopes, failVerification() { broken = true; } };
+  return { values, providers, scopes };
 }
